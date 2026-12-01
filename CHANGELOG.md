@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.2.0 - 2026-12-01
+
 ### Arabic & Bidirectional Text
 
 - **Container-bounded automatic Arabic right-alignment (`rtl_align`)**: Arabic-first rows now right-align inside their own horizontal container (full terminal rows, bordered TUI boxes like OpenCode, or sidebars) without crossing into adjacent panels or shifting multi-column tables. Neutral prompts (`>`, `❯`, `~ ❯`) move with Arabic lines and mirror naturally via Unicode BiDi; English-led lines and quoted Arabic filenames in English errors stay left-aligned.

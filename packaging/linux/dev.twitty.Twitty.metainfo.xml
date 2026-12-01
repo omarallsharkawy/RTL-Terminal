@@ -50,6 +50,12 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="4.2.0" date="2026-12-01">
+      <url type="details">https://github.com/omarallsharkawy/RTL-Terminal/releases/tag/v4.2.0</url>
+      <description>
+        <p>Twitty 4.2.0 adds container-bounded Arabic right-alignment (auto, primary-only, left), Kitty Graphics Protocol inline images, Mode 2027 emoji coalescing, Mode 2031 theme reporting, SGR 58 undercurl underlines, interactive Agent/Composer provider and model pickers, 14 local MCP tools, and mixed Arabic/English cursor and space fixes.</p>
+      </description>
+    </release>
     <release version="4.1.0" date="2026-11-27">
       <url type="details">https://github.com/omarallsharkawy/RTL-Terminal/releases/tag/v4.1.0</url>
       <description>

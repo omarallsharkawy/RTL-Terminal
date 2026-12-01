@@ -3496,7 +3496,7 @@ dependencies = [
 
 [[package]]
 name = "twitty"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-ai"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "log",
  "rustix 1.1.6",
@@ -3544,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-control"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-core"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3573,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-remote"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3585,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-render"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3601,7 +3601,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-scene"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "cosmic-text",
  "glyphon",
@@ -3617,7 +3617,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-store"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "keyring",
  "rusqlite",
@@ -3627,7 +3627,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-style"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "cosmic-text",
  "twitty-core",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "twitty-ui"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "arboard",
