@@ -53,7 +53,7 @@ pub fn format_startup_warnings(warnings: &[String]) -> String {
         .collect()
 }
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -156,6 +156,12 @@ pub struct App {
     ssh_hosts: Vec<crate::composer::generators::GeneratedItem>,
     /// Most-recently-used SSH destinations in this session.
     recent_ssh: Vec<String>,
+    /// True while dragging the inner edge of the Tabs Sidebar to resize it.
+    dragging_sidebar_divider: bool,
+    /// True while dragging the left edge of the Git Review panel to resize it.
+    dragging_review_divider: bool,
+    /// Snapshot of `(sidebar, agent_panel, review)` saved when `panels.toggle` hides them all.
+    hidden_panels: Option<(bool, bool, bool)>,
 }
 
 impl App {
@@ -225,6 +231,9 @@ impl App {
             broadcast: crate::input::broadcast::BroadcastState::new(),
             ssh_hosts: Vec::new(),
             recent_ssh: Vec::new(),
+            dragging_sidebar_divider: false,
+            dragging_review_divider: false,
+            hidden_panels: None,
         }
     }
 
@@ -427,6 +436,12 @@ impl ApplicationHandler<AppEvent> for App {
                 self.term(id, |t| t.process_bytes(text.as_bytes()));
             }
         }
+        self.agent_panel.state.custom_width = self.config.agent_panel_width;
+        self.agent_panel.state.side =
+            crate::ui::agent_panel::AgentPanelSide::from_config(&self.config.agent_panel_side);
+        self.agent_panel.state.show_panel_controls = true;
+        self.sync_agent_panel_active_cli();
+        self.spawn_cli_agents_probe();
         self.maybe_open_first_run_welcome();
         self.window.request_redraw_now();
     }
@@ -536,6 +551,7 @@ impl ApplicationHandler<AppEvent> for App {
             ssh_due,
             self.poll_git_diff(now),
             self.poll_ai_animation(now),
+            self.poll_agent_command(now),
             self.window.poll_motion(now),
             self.window.poll_perf(now),
             self.poll_tooltip(now),
@@ -614,8 +630,60 @@ impl ApplicationHandler<AppEvent> for App {
                     event_loop.exit();
                 }
             }
+            WindowEvent::DroppedFile(path) => self.on_file_dropped(path),
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {}
         }
     }
+}
+
+impl App {
+    /// Insert a drag-and-dropped file's shell-quoted path into whichever input has focus
+    /// (Agent panel, Composer, Review comment box, or the focused terminal pane).
+    fn on_file_dropped(&mut self, path: std::path::PathBuf) {
+        let Some(raw) = path.to_str() else {
+            return;
+        };
+        let mut quoted = shell_quote_dropped_path(raw);
+        quoted.push(' ');
+        if self.agent_panel_ime_commit(&quoted) {
+            return;
+        }
+        if self.composer_ime_commit(&quoted) {
+            return;
+        }
+        if self.review_text(&quoted) {
+            return;
+        }
+        if let Some(id) = self.focused_id() {
+            self.insert_text(id, &quoted);
+        }
+    }
+}
+
+fn shell_quote_dropped_path(path: &str) -> String {
+    let safe = !path.is_empty()
+        && path.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b':')
+                || (cfg!(windows) && b == b'\\')
+        });
+    if safe {
+        return path.to_owned();
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('\'');
+    for ch in path.chars() {
+        if ch == '\'' {
+            if cfg!(windows) {
+                out.push_str("''");
+            } else {
+                out.push_str("'\\''");
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }

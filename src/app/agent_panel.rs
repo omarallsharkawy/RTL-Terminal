@@ -9,9 +9,9 @@
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use twitty_ai::context::{AssembleInput, SelectedBlock, DEFAULT_BUDGET_TOKENS};
 use twitty_ai::engine::model::{
     AgentCommand, AgentEvent, AgentHandle, ContextBundle, SessionId, StepId,
@@ -32,8 +32,8 @@ use crate::input::{key_shortcut_with, InputAction};
 use crate::layout::{PaneId, SplitDir};
 use crate::pty::{Pty, SpawnOptions};
 use crate::ui::agent_panel::{
-    width_from_divider_drag, AgentEngineSpawner, AgentPanelAction, AgentPanelHit, AgentPanelLayout,
-    AgentPanelState, AgentPanelView,
+    width_from_divider_drag_on_side, AgentEngineSpawner, AgentPanelAction, AgentPanelHit,
+    AgentPanelLayout, AgentPanelState, AgentPanelView,
 };
 
 /// The real engine (`twitty_ai::engine`), with API keys read from the system keyring.
@@ -48,6 +48,10 @@ impl AgentEngineSpawner for BuiltInEngine {
 
 /// Maximum bytes of command output tail sent back to the agent engine (redacted before sending).
 const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 8 * 1024;
+/// How long to wait for a newly spawned split/tab to emit `OSC 133 A` before sending the command.
+const AGENT_CMD_READY_WAIT: Duration = Duration::from_millis(700);
+/// Hard watchdog ceiling so a pane without OSC 133 `CommandEnd` never stalls the agent forever.
+const AGENT_CMD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Tracks a model-proposed command currently running in a visible terminal pane.
 struct RunningAgentCommand {
@@ -56,6 +60,9 @@ struct RunningAgentCommand {
     pane_id: PaneId,
     started_at: Instant,
     cancelled: bool,
+    pending_command: Option<String>,
+    dispatch_deadline: Option<Instant>,
+    timeout_at: Instant,
 }
 
 /// Window-wide Agent panel host owned by `App`.
@@ -116,8 +123,13 @@ impl App {
             self.spawn_cli_agents_probe();
         }
         self.agent_panel.state.open();
+        let dock_left = self
+            .agent_panel
+            .state
+            .side
+            .is_left(self.window.ui_language());
         self.window
-            .set_agent_panel_open(true, self.agent_panel.state.custom_width);
+            .set_agent_panel_open(true, self.agent_panel.state.custom_width, dock_left);
         self.apply_layout();
         self.refresh_agent_context();
         self.sync_agent_needs_input();
@@ -143,61 +155,126 @@ impl App {
     pub(super) fn on_agent_clis_probed(&mut self, clis: Vec<String>) {
         self.agent_panel.state.available_clis = clis;
         self.sync_agent_panel_active_cli();
-        if self.agent_panel.state.is_open() {
-            self.window.request_redraw();
-        }
+        self.window.request_redraw();
         if self.launch_agent_palette_open() {
             self.sync_palette();
         }
     }
 
-    /// Keep the Agent panel header's active CLI pill synced with `config` and detected CLIs.
-    pub(super) fn sync_agent_panel_active_cli(&mut self) {
-        let active = self
+    /// Active model override for the currently selected provider (`None` if using default).
+    pub(super) fn active_ai_model_override(&self) -> Option<&str> {
+        let slot = match self
             .config
-            .ai_agent
+            .ai_default_provider
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.config
-                    .agent_command
-                    .as_deref()
-                    .and_then(|s| s.split_whitespace().next())
-                    .and_then(|cmd| std::path::Path::new(cmd).file_name())
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-            })
-            .or_else(|| {
-                self.agent_panel
-                    .state
-                    .available_clis
-                    .first()
-                    .map(String::as_str)
-            })
-            .map(str::to_owned);
-        self.agent_panel.state.active_cli = active;
+            .unwrap_or("cli")
+            .trim()
+        {
+            "anthropic" => &self.config.ai_anthropic_model,
+            "openai" => &self.config.ai_openai_model,
+            "gemini" => &self.config.ai_gemini_model,
+            "ollama" => &self.config.ai_ollama_model,
+            _ => &self.config.ai_cli_model,
+        };
+        slot.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// Cycle the active local coding CLI in `available_clis`, saving to config and restarting
-    /// the idle Agent engine so the next request runs through the newly selected CLI.
-    fn cycle_active_cli_agent(&mut self) {
-        let clis = &self.agent_panel.state.available_clis;
-        if clis.len() < 2 {
-            return;
-        }
-        let next_idx = self
-            .agent_panel
-            .state
-            .active_cli
+    /// Concise badge showing the active agent/provider and model (e.g. `opencode`, `OpenAI · gpt-4.1-mini`).
+    pub(super) fn active_ai_badge_label(&self) -> String {
+        let provider = self
+            .config
+            .ai_default_provider
             .as_deref()
-            .and_then(|cur| clis.iter().position(|c| c == cur))
-            .map_or(0, |i| (i + 1) % clis.len());
-        let next = clis[next_idx].clone();
-        self.config.ai_agent = Some(next.clone());
-        self.config.agent_command = Some(next.clone());
+            .unwrap_or("cli")
+            .trim()
+            .to_ascii_lowercase();
+        let short = |m: &str| -> String { m.rsplit('/').next().unwrap_or(m).to_owned() };
+        match provider.as_str() {
+            "anthropic" => {
+                let m = self
+                    .config
+                    .ai_anthropic_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("claude-sonnet-4-6");
+                format!("Claude · {}", short(m))
+            }
+            "openai" => {
+                let m = self
+                    .config
+                    .ai_openai_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("gpt-4.1-mini");
+                format!("OpenAI · {}", short(m))
+            }
+            "gemini" => {
+                let m = self
+                    .config
+                    .ai_gemini_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("gemini-2.5-flash");
+                format!("Gemini · {}", short(m))
+            }
+            "ollama" => {
+                let m = self
+                    .config
+                    .ai_ollama_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("qwen2.5");
+                format!("Ollama · {}", short(m))
+            }
+            _ => {
+                let cli = self
+                    .config
+                    .ai_agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        self.config
+                            .agent_command
+                            .as_deref()
+                            .and_then(|s| s.split_whitespace().next())
+                            .and_then(|cmd| std::path::Path::new(cmd).file_name())
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        self.agent_panel
+                            .state
+                            .available_clis
+                            .first()
+                            .map(String::as_str)
+                    })
+                    .unwrap_or("codex");
+                match self
+                    .config
+                    .ai_cli_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(m) => format!("{cli} · {}", short(m)),
+                    None => cli.to_owned(),
+                }
+            }
+        }
+    }
+
+    /// Keep the Agent panel header's active CLI/provider pill synced with `config` and detected CLIs.
+    pub(super) fn sync_agent_panel_active_cli(&mut self) {
+        self.agent_panel.state.active_cli = Some(self.active_ai_badge_label());
+    }
+
+    /// Directly select a local CLI agent (`codex`, `claude`, `opencode`, `gemini`, `agy`).
+    pub(super) fn select_cli_agent(&mut self, name: String) {
+        self.config.ai_agent = Some(name.clone());
+        self.config.agent_command = Some(name.clone());
         self.config.ai_default_provider = Some("cli".to_owned());
-        self.agent_panel.state.active_cli = Some(next.clone());
+        self.sync_agent_panel_active_cli();
         if let Some(settings) = self.settings.as_mut() {
             settings.ai.sync_from_config(&self.config);
             self.sync_settings();
@@ -206,9 +283,50 @@ impl App {
         self.restart_agent_engine_when_idle();
         let msg = twitty_core::language::fill(
             self.window.ui_language().t("Active CLI agent: {}"),
-            &[&next],
+            &[&name],
         );
         self.toast(crate::ui::toast::ToastKind::Info, &msg);
+    }
+
+    /// Directly select an HTTP/local API provider (`anthropic`, `openai`, `gemini`, `ollama`).
+    pub(super) fn select_ai_provider(&mut self, provider: String) {
+        self.config.ai_default_provider = Some(provider);
+        self.sync_agent_panel_active_cli();
+        if let Some(settings) = self.settings.as_mut() {
+            settings.ai.sync_from_config(&self.config);
+            self.sync_settings();
+        }
+        self.schedule_config_save();
+        self.restart_agent_engine_when_idle();
+        let label = self.active_ai_badge_label();
+        self.toast(crate::ui::toast::ToastKind::Info, &label);
+    }
+
+    /// Directly set the active provider's model (empty string clears back to default).
+    pub(super) fn select_ai_model(&mut self, model: String) {
+        let value = (!model.trim().is_empty()).then(|| model.trim().to_owned());
+        match self
+            .config
+            .ai_default_provider
+            .as_deref()
+            .unwrap_or("cli")
+            .trim()
+        {
+            "anthropic" => self.config.ai_anthropic_model = value,
+            "openai" => self.config.ai_openai_model = value,
+            "gemini" => self.config.ai_gemini_model = value,
+            "ollama" => self.config.ai_ollama_model = value,
+            _ => self.config.ai_cli_model = value,
+        }
+        self.sync_agent_panel_active_cli();
+        if let Some(settings) = self.settings.as_mut() {
+            settings.ai.sync_from_config(&self.config);
+            self.sync_settings();
+        }
+        self.schedule_config_save();
+        self.restart_agent_engine_when_idle();
+        let label = self.active_ai_badge_label();
+        self.toast(crate::ui::toast::ToastKind::Info, &label);
     }
 
     /// Open Twitty's built-in Agent panel (closing Review if open) and pre-fill the composer with
@@ -231,8 +349,13 @@ impl App {
         }
         self.agent_panel.state.close();
         self.agent_panel.dragging_divider = false;
+        let dock_left = self
+            .agent_panel
+            .state
+            .side
+            .is_left(self.window.ui_language());
         self.window
-            .set_agent_panel_open(false, self.agent_panel.state.custom_width);
+            .set_agent_panel_open(false, self.agent_panel.state.custom_width, dock_left);
         self.sync_agent_needs_input();
         self.apply_layout();
         self.refresh_pointer_hover();
@@ -623,14 +746,16 @@ impl App {
                 self.window.agent_panel_tab_content_rect(&self.ws),
                 self.window.metrics(),
             ) {
-                let width = width_from_divider_drag(
-                    tab_content,
-                    x,
-                    metrics.scale,
-                    self.window.ui_language(),
-                );
+                let dock_left = self
+                    .agent_panel
+                    .state
+                    .side
+                    .is_left(self.window.ui_language());
+                let width =
+                    width_from_divider_drag_on_side(tab_content, x, metrics.scale, dock_left);
                 self.agent_panel.state.custom_width = Some(width);
-                self.window.set_agent_panel_open(true, Some(width));
+                self.window
+                    .set_agent_panel_open(true, Some(width), dock_left);
                 self.apply_layout();
             }
             return Some(CursorIcon::ColResize);
@@ -646,6 +771,8 @@ impl App {
             AgentPanelHit::Divider => Some(CursorIcon::ColResize),
             AgentPanelHit::Composer => Some(CursorIcon::Text),
             AgentPanelHit::Close
+            | AgentPanelHit::NewSession
+            | AgentPanelHit::FlipSide
             | AgentPanelHit::Stop
             | AgentPanelHit::SwitchCli
             | AgentPanelHit::JumpToLatest
@@ -664,6 +791,8 @@ impl App {
     pub(super) fn agent_panel_mouse_release(&mut self, button: MouseButton) -> bool {
         if button == MouseButton::Left && self.agent_panel.dragging_divider {
             self.agent_panel.dragging_divider = false;
+            self.config.agent_panel_width = self.agent_panel.state.custom_width;
+            self.schedule_config_save();
             return true;
         }
         false
@@ -716,7 +845,7 @@ impl App {
         true
     }
 
-    fn run_agent_panel_action(&mut self, action: AgentPanelAction) {
+    pub(super) fn run_agent_panel_action(&mut self, action: AgentPanelAction) {
         match action {
             AgentPanelAction::None => return,
             AgentPanelAction::Redraw => {}
@@ -775,7 +904,30 @@ impl App {
                 }
             }
             AgentPanelAction::CycleCliAgent => {
-                self.cycle_active_cli_agent();
+                let anchor = self
+                    .agent_panel_layout()
+                    .and_then(|l| l.cli_pill)
+                    .map(|r| (r.x, r.bottom() + 4.0))
+                    .unwrap_or((self.pointer.pos.0 as f32, self.pointer.pos.1 as f32));
+                self.open_ai_picker_menu(anchor);
+            }
+            AgentPanelAction::NewSession => {
+                self.agent_panel.state.start_new_session();
+                self.refresh_agent_context();
+                self.sync_agent_needs_input();
+            }
+            AgentPanelAction::FlipSide => {
+                let lang = self.window.ui_language();
+                let next = self.agent_panel.state.side.flipped(lang);
+                self.agent_panel.state.side = next;
+                self.config.agent_panel_side = next.as_str().to_owned();
+                self.window.set_agent_panel_open(
+                    true,
+                    self.agent_panel.state.custom_width,
+                    next.is_left(lang),
+                );
+                self.apply_layout();
+                self.schedule_config_save();
             }
         }
         self.window.request_redraw();
@@ -793,8 +945,8 @@ impl App {
         let idle_focused = self
             .focused_id()
             .filter(|&id| self.pane_is_idle_at_prompt(id));
-        let pane_id = match idle_focused {
-            Some(id) => id,
+        let (pane_id, newly_spawned) = match idle_focused {
+            Some(id) => (id, false),
             None => {
                 let options = SpawnOptions {
                     cwd: (!cwd.as_os_str().is_empty()).then_some(cwd.clone()),
@@ -808,14 +960,14 @@ impl App {
                         if let Some(pane) = self.ws.pane_mut(new_id) {
                             pane.title = Some("Agent".to_owned());
                         }
-                        new_id
+                        (new_id, true)
                     }
                     Err(_) => match self.new_tab_with(options) {
                         Some(new_id) => {
                             if let Some(pane) = self.ws.pane_mut(new_id) {
                                 pane.title = Some("Agent".to_owned());
                             }
-                            new_id
+                            (new_id, true)
                         }
                         None => {
                             self.send_agent_command(AgentCommand::CommandFinished {
@@ -832,20 +984,101 @@ impl App {
             }
         };
 
+        let now = Instant::now();
         self.agent_panel.running_cmd = Some(RunningAgentCommand {
             session,
             step,
             pane_id,
-            started_at: Instant::now(),
+            started_at: now,
             cancelled: false,
+            pending_command: newly_spawned.then(|| command.to_owned()),
+            dispatch_deadline: newly_spawned.then(|| now + AGENT_CMD_READY_WAIT),
+            timeout_at: now + AGENT_CMD_TIMEOUT,
         });
 
+        if !newly_spawned {
+            self.dispatch_agent_command_bytes(pane_id, command);
+        }
+    }
+
+    fn dispatch_agent_command_bytes(&mut self, pane_id: PaneId, command: &str) {
         let bracketed = self.mode_of(pane_id).contains(TermMode::BRACKETED_PASTE);
         let bytes = encode_submit(command, bracketed);
         if !bytes.is_empty() {
             self.send_input(pane_id, &bytes);
             self.cursor_blink.reset(Instant::now());
         }
+    }
+
+    /// Flush a deferred agent command as soon as a newly spawned shell emits its first prompt.
+    pub(super) fn agent_panel_prompt_ready(&mut self, pane_id: PaneId) {
+        let pending = self
+            .agent_panel
+            .running_cmd
+            .as_mut()
+            .filter(|r| r.pane_id == pane_id && r.pending_command.is_some())
+            .and_then(|r| {
+                r.dispatch_deadline = None;
+                r.started_at = Instant::now();
+                r.timeout_at = r.started_at + AGENT_CMD_TIMEOUT;
+                r.pending_command.take()
+            });
+        if let Some(command) = pending {
+            self.dispatch_agent_command_bytes(pane_id, &command);
+        }
+    }
+
+    /// Drive deferred command dispatch and watchdog timeout for a running agent command.
+    pub(super) fn poll_agent_command(&mut self, now: Instant) -> Option<Instant> {
+        let pending_due = self
+            .agent_panel
+            .running_cmd
+            .as_ref()
+            .and_then(|r| r.dispatch_deadline.map(|d| (r.pane_id, d)));
+        if let Some((pane_id, deadline)) = pending_due {
+            if now >= deadline {
+                let cmd = self.agent_panel.running_cmd.as_mut().and_then(|r| {
+                    r.dispatch_deadline = None;
+                    r.started_at = now;
+                    r.timeout_at = now + AGENT_CMD_TIMEOUT;
+                    r.pending_command.take()
+                });
+                if let Some(command) = cmd {
+                    self.dispatch_agent_command_bytes(pane_id, &command);
+                }
+            } else {
+                return Some(deadline);
+            }
+        }
+        let timed_out = self
+            .agent_panel
+            .running_cmd
+            .as_ref()
+            .is_some_and(|r| r.pending_command.is_none() && now >= r.timeout_at);
+        if timed_out {
+            if let Some(running) = self.agent_panel.running_cmd.take() {
+                let duration_ms = running.started_at.elapsed().as_millis() as u64;
+                let screen = self
+                    .ws
+                    .pane(running.pane_id)
+                    .map(|p| p.terminal.visible_text())
+                    .unwrap_or_default();
+                let mut output = bounded_redacted_tail(&screen, MAX_COMMAND_OUTPUT_TAIL_BYTES);
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                output.push_str("[agent command timed out waiting for shell completion]");
+                self.send_agent_command(AgentCommand::CommandFinished {
+                    session: running.session,
+                    step: running.step,
+                    exit: None,
+                    duration_ms,
+                    output,
+                });
+            }
+            return None;
+        }
+        self.agent_panel.running_cmd.as_ref().map(|r| r.timeout_at)
     }
 
     fn pane_is_idle_at_prompt(&self, id: PaneId) -> bool {

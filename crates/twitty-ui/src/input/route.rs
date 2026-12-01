@@ -23,6 +23,11 @@ impl InputAction {
                 | InputAction::SplitRight
                 | InputAction::SplitDown
                 | InputAction::Focus(_)
+                | InputAction::ToggleSidebar
+                | InputAction::ToggleSidePanels
+                | InputAction::ToggleAgentPanel
+                | InputAction::ToggleComposer
+                | InputAction::ToggleReview
         )
     }
 }

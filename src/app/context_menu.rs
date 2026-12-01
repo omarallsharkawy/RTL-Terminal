@@ -1,7 +1,7 @@
 //! Right-click menus on panes, command blocks, tabs and the window chrome: what each lists and
 //! running the chosen row. Geometry and the menu model live in `ui::context_menu`.
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, NamedKey};
 
@@ -74,6 +74,188 @@ impl App {
         self.window.set_block_hover(None);
         self.window.request_redraw();
         true
+    }
+
+    /// Open a direct interactive picker menu for choosing any CLI agent (`codex`, `claude`,
+    /// `opencode`, `gemini`, `agy`), direct API provider (`Anthropic`, `OpenAI`, `Gemini`,
+    /// `Ollama`), or model preset at `anchor` (physical pixels).
+    pub(super) fn open_ai_picker_menu(&mut self, anchor: (f32, f32)) {
+        if self.agent_panel.state.available_clis.is_empty() {
+            self.spawn_cli_agents_probe();
+        }
+        let provider = self
+            .config
+            .ai_default_provider
+            .as_deref()
+            .unwrap_or("cli")
+            .trim()
+            .to_ascii_lowercase();
+        let active_cli = self
+            .config
+            .ai_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.config
+                    .agent_command
+                    .as_deref()
+                    .and_then(|s| s.split_whitespace().next())
+            })
+            .unwrap_or("codex")
+            .to_ascii_lowercase();
+
+        let mut entries = Vec::new();
+        let mut cli_names = self.agent_panel.state.available_clis.clone();
+        for known in ["codex", "claude", "opencode", "gemini", "agy"] {
+            if !cli_names.iter().any(|c| c.eq_ignore_ascii_case(known)) {
+                cli_names.push(known.to_owned());
+            }
+        }
+        for name in cli_names {
+            let is_active = provider == "cli" && active_cli.eq_ignore_ascii_case(&name);
+            let label = if is_active {
+                format!("● {name}")
+            } else {
+                format!("  {name}")
+            };
+            entries.push(
+                MenuEntry::item(&label, MenuAction::SelectCliAgent(name))
+                    .with_shortcut(Some("CLI".into())),
+            );
+        }
+
+        entries.push(MenuEntry::Separator);
+        for (id, display) in [
+            ("anthropic", "Claude"),
+            ("openai", "OpenAI"),
+            ("gemini", "Gemini"),
+            ("ollama", "Ollama"),
+        ] {
+            let is_active = provider == id;
+            let label = if is_active {
+                format!("● {display}")
+            } else {
+                format!("  {display}")
+            };
+            let tag = if id == "ollama" { "Local" } else { "API" };
+            entries.push(
+                MenuEntry::item(&label, MenuAction::SelectAiProvider(id.to_owned()))
+                    .with_shortcut(Some(tag.into())),
+            );
+        }
+
+        entries.push(MenuEntry::Separator);
+        let current_model = self.active_ai_model_override().unwrap_or("");
+        let presets: &[(&str, &str)] = match provider.as_str() {
+            "anthropic" => &[
+                ("claude-sonnet-4-6", "claude-sonnet-4-6"),
+                ("claude-opus-4-6", "claude-opus-4-6"),
+                ("claude-haiku-4-5", "claude-haiku-4-5"),
+            ],
+            "openai" => &[
+                ("gpt-4.1-mini", "gpt-4.1-mini"),
+                ("gpt-4.1", "gpt-4.1"),
+                ("gpt-5-mini", "gpt-5-mini"),
+                ("o4-mini", "o4-mini"),
+            ],
+            "gemini" => &[
+                ("gemini-2.5-flash", "gemini-2.5-flash"),
+                ("gemini-2.5-pro", "gemini-2.5-pro"),
+            ],
+            "ollama" => &[
+                ("qwen2.5", "qwen2.5"),
+                ("llama3.2", "llama3.2"),
+                ("deepseek-r1", "deepseek-r1"),
+            ],
+            _ => match active_cli.as_str() {
+                "codex" => &[
+                    ("", "CLI default"),
+                    ("gpt-5.3-codex", "gpt-5.3-codex"),
+                    ("gpt-5.2-codex", "gpt-5.2-codex"),
+                    ("o4-mini", "o4-mini"),
+                ],
+                "claude" => &[
+                    ("", "CLI default"),
+                    ("sonnet", "sonnet"),
+                    ("opus", "opus"),
+                    ("haiku", "haiku"),
+                ],
+                "gemini" => &[
+                    ("", "CLI default"),
+                    ("gemini-2.5-flash", "gemini-2.5-flash"),
+                    ("gemini-2.5-pro", "gemini-2.5-pro"),
+                ],
+                "opencode" => &[
+                    ("", "CLI default"),
+                    ("deepseek/deepseek-chat", "deepseek-chat"),
+                    ("anthropic/claude-sonnet-4-6", "claude-sonnet-4-6"),
+                    ("openai/gpt-4.1-mini", "gpt-4.1-mini"),
+                ],
+                _ => &[
+                    ("", "CLI default"),
+                    ("gemini-2.5-pro", "gemini-2.5-pro"),
+                    ("claude-sonnet-4-6", "claude-sonnet-4-6"),
+                ],
+            },
+        };
+        for &(model_id, display) in presets {
+            let is_active = if model_id.is_empty() {
+                current_model.is_empty()
+            } else {
+                current_model.eq_ignore_ascii_case(model_id)
+            };
+            let label = if is_active {
+                format!("● {display}")
+            } else {
+                format!("  {display}")
+            };
+            entries.push(MenuEntry::item(
+                &label,
+                MenuAction::SelectAiModel(model_id.to_owned()),
+            ));
+        }
+
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::item(
+            t("AI settings…"),
+            MenuAction::OpenAiSettings,
+        ));
+
+        let Some(menu) = ContextMenu::new(entries, anchor) else {
+            return;
+        };
+        self.context_menu = Some(ContextMenuHost { menu, pane: None });
+        self.window.set_block_hover(None);
+        self.window.request_redraw();
+    }
+
+    /// Open a 3-mode selector menu for Composer Enter behavior (`Shell` / `AI command` / `Ask agent`).
+    pub(super) fn open_composer_mode_menu(&mut self, anchor: (f32, f32)) {
+        let cur = self.composer_input_mode_id();
+        let items = [
+            ("shell", t("Shell"), "Enter"),
+            ("ai", t("AI command"), "# / Ctrl+Enter"),
+            ("agent", t("Ask agent"), "Ctrl+Shift+Enter"),
+        ];
+        let entries: Vec<MenuEntry> = items
+            .into_iter()
+            .map(|(id, title, hint)| {
+                let label = if cur == id {
+                    format!("● {title}")
+                } else {
+                    format!("  {title}")
+                };
+                MenuEntry::item(&label, MenuAction::SetComposerIntent(id.to_owned()))
+                    .with_shortcut(Some(hint.into()))
+            })
+            .collect();
+        let Some(menu) = ContextMenu::new(entries, anchor) else {
+            return;
+        };
+        self.context_menu = Some(ContextMenuHost { menu, pane: None });
+        self.window.set_block_hover(None);
+        self.window.request_redraw();
     }
 
     fn pane_menu(&self, id: PaneId, x: f64, y: f64) -> Vec<MenuEntry> {
@@ -415,6 +597,21 @@ impl App {
                 if self.ws.set_tab_color(index, None) {
                     self.mark_session_dirty();
                 }
+            }
+            MenuAction::SelectCliAgent(name) => {
+                self.select_cli_agent(name);
+            }
+            MenuAction::SelectAiProvider(provider) => {
+                self.select_ai_provider(provider);
+            }
+            MenuAction::SelectAiModel(model) => {
+                self.select_ai_model(model);
+            }
+            MenuAction::OpenAiSettings => {
+                self.open_settings_ai();
+            }
+            MenuAction::SetComposerIntent(mode) => {
+                self.set_composer_input_mode(&mode);
             }
         }
         self.window.request_redraw();

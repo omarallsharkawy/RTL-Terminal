@@ -218,6 +218,18 @@ impl SettingsPanelState {
                                 outcome.ai_config_changed = true;
                                 self.ai.active_field = None;
                             }
+                            AiTextField::Model => {
+                                if self.ai.commit_model(config) {
+                                    outcome.ai_config_changed = true;
+                                }
+                                self.ai.active_field = None;
+                            }
+                            AiTextField::OpenAiBaseUrl => {
+                                if self.ai.commit_openai_base_url(config) {
+                                    outcome.ai_config_changed = true;
+                                }
+                                self.ai.active_field = None;
+                            }
                         }
                         outcome.redraw = true;
                         return outcome;
@@ -228,6 +240,19 @@ impl SettingsPanelState {
                             AiTextField::OllamaUrl => {
                                 if backspace_text(&mut config.ai_ollama_url, word) {
                                     outcome.ai_config_changed = true;
+                                    outcome.redraw = true;
+                                }
+                            }
+                            AiTextField::Model => {
+                                if backspace_text(&mut self.ai.model_draft, word) {
+                                    outcome.ai_config_changed |= self.ai.commit_model(config);
+                                    outcome.redraw = true;
+                                }
+                            }
+                            AiTextField::OpenAiBaseUrl => {
+                                if backspace_text(&mut self.ai.openai_base_url_draft, word) {
+                                    outcome.ai_config_changed |=
+                                        self.ai.commit_openai_base_url(config);
                                     outcome.redraw = true;
                                 }
                             }

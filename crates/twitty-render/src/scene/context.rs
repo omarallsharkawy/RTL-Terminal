@@ -59,6 +59,7 @@ impl DrawContext<'_> {
             self.is_srgb,
             (m.char_width, m.line_height, m.font_px()),
             line,
+            &segments,
             &visual,
         );
         CachedRow::with_extents(hash, line, segments, quads, visual)

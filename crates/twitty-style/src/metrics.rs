@@ -1,8 +1,8 @@
 //! Cell and window geometry in physical pixels. Pure arithmetic (plus one font measurement), so
 //! it can be tested without a window or GPU.
 
-use alacritty_terminal::index::Side;
 use cosmic_text::FontSystem;
+use twitty_core::vt::Side;
 
 use twitty_core::layout::{tab_rects, Rect};
 use twitty_core::text::shaper::measure_char_width;

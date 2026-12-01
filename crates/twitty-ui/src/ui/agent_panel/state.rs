@@ -54,6 +54,10 @@ pub enum AgentPanelAction {
     StartDividerDrag,
     /// User clicked the header CLI pill to switch to the next installed local coding CLI.
     CycleCliAgent,
+    /// User clicked the header `+` button to start a fresh conversation thread.
+    NewSession,
+    /// User clicked the header `⇄` button to dock the Agent panel on the opposite side.
+    FlipSide,
 }
 
 /// Complete window-free state machine for the Agent panel.
@@ -106,7 +110,19 @@ pub struct AgentPanelState {
     pub available_clis: Vec<String>,
     /// Currently active local CLI name shown in the header switcher pill.
     pub active_cli: Option<String>,
+    /// Which side of the terminal area the Agent panel docks to.
+    pub side: super::AgentPanelSide,
+    /// Show interactive header controls (`+` new chat, `⇄` flip side).
+    pub show_panel_controls: bool,
+    /// Sequence counter for local UI-only user message cards (high IDs avoid colliding with engine steps).
+    local_step_seq: u64,
 }
+
+/// Sentinel step ID for the immediate "Thinking…" placeholder card shown until the first real
+/// engine event arrives.
+const THINKING_STEP_ID: StepId = StepId(u64::MAX);
+/// Base ID for local user-message bubbles appended immediately on submit.
+const LOCAL_USER_STEP_BASE: u64 = 1_000_000_000;
 
 impl Default for AgentPanelState {
     fn default() -> Self {
@@ -144,6 +160,9 @@ impl AgentPanelState {
             language: UiLanguage::English,
             available_clis: Vec::new(),
             active_cli: None,
+            side: super::AgentPanelSide::Auto,
+            show_panel_controls: false,
+            local_step_seq: 0,
         }
     }
 
@@ -320,6 +339,7 @@ impl AgentPanelState {
                         .entry(session)
                         .or_insert_with(|| Arc::new(AgentSession::new(session))),
                 );
+                entry.steps.retain(|s| s.step.id != THINKING_STEP_ID);
                 entry.push_step(StepEntry::new(step));
                 self.active_session = Some(session);
                 if waiting {
@@ -397,6 +417,7 @@ impl AgentPanelState {
             }
             AgentEvent::Finished { session, reason } => {
                 if let Some(sess) = self.sessions.get_mut(&session).map(Arc::make_mut) {
+                    sess.steps.retain(|s| s.step.id != THINKING_STEP_ID);
                     sess.running = false;
                     sess.finish_reason = Some(reason);
                 }
@@ -411,7 +432,21 @@ impl AgentPanelState {
         }
     }
 
+    /// Start a fresh empty session (header `+` button) while keeping composer focused.
+    pub fn start_new_session(&mut self) {
+        self.active_session = None;
+        self.selected_step = None;
+        self.focused_button = 0;
+        self.edit_mode = None;
+        self.scroll_y = 0.0;
+        self.max_scroll = 0.0;
+        self.pinned_to_bottom = true;
+        self.focus = AgentFocus::Composer;
+    }
+
     /// Submit text from the footer composer or an example chip.
+    /// Immediately appends the user's message bubble and a live "Thinking…" placeholder so the
+    /// user never stares at an unchanged empty state while the backend starts.
     pub fn submit_prompt(&mut self, text: String) -> AgentPanelAction {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -430,10 +465,29 @@ impl AgentPanelState {
         self.pinned_to_bottom = true;
         self.scroll_y = f32::MAX;
 
+        self.local_step_seq = self.local_step_seq.wrapping_add(1);
+        let user_step = StepEntry::new(twitty_ai::engine::model::Step {
+            id: StepId(LOCAL_USER_STEP_BASE + self.local_step_seq),
+            kind: StepKind::UserMessage {
+                text: prompt.clone(),
+            },
+            status: StepStatus::Done,
+        });
+        let thinking_step = StepEntry::new(twitty_ai::engine::model::Step {
+            id: THINKING_STEP_ID,
+            kind: StepKind::Plan {
+                text: String::new(),
+            },
+            status: StepStatus::Running,
+        });
+
         if let Some(session) = self.active_session {
             if let Some(sess) = self.sessions.get_mut(&session).map(Arc::make_mut) {
                 sess.running = true;
                 sess.finish_reason = None;
+                sess.steps.retain(|s| s.step.id != THINKING_STEP_ID);
+                sess.push_step(user_step);
+                sess.push_step(thinking_step);
             }
             AgentPanelAction::SendCommand(AgentCommand::Reply {
                 session,
@@ -442,8 +496,10 @@ impl AgentPanelState {
         } else {
             let session = SessionId(self.next_session_id);
             self.next_session_id += 1;
-            self.sessions
-                .insert(session, Arc::new(AgentSession::new(session)));
+            let mut new_sess = AgentSession::new(session);
+            new_sess.push_step(user_step);
+            new_sess.push_step(thinking_step);
+            self.sessions.insert(session, Arc::new(new_sess));
             self.active_session = Some(session);
             AgentPanelAction::SendCommand(AgentCommand::Start {
                 session,
@@ -1083,6 +1139,8 @@ impl AgentPanelState {
                 AgentPanelAction::StartDividerDrag
             }
             AgentPanelHit::Close => AgentPanelAction::Close,
+            AgentPanelHit::NewSession => AgentPanelAction::NewSession,
+            AgentPanelHit::FlipSide => AgentPanelAction::FlipSide,
             AgentPanelHit::Stop => self.stop_run(),
             AgentPanelHit::SwitchCli => AgentPanelAction::CycleCliAgent,
             AgentPanelHit::JumpToLatest => self.jump_to_latest(),
@@ -1166,6 +1224,8 @@ impl AgentPanelState {
             hover: self.hover,
             available_clis: self.available_clis.clone(),
             active_cli: self.active_cli.clone(),
+            dock_left: self.side.is_left(language),
+            show_panel_controls: self.show_panel_controls,
         }
     }
 }

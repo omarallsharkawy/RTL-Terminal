@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Arabic & Bidirectional Text
+
+- **Container-bounded automatic Arabic right-alignment (`rtl_align`)**: Arabic-first rows now right-align inside their own horizontal container (full terminal rows, bordered TUI boxes like OpenCode, or sidebars) without crossing into adjacent panels or shifting multi-column tables. Neutral prompts (`>`, `❯`, `~ ❯`) move with Arabic lines and mirror naturally via Unicode BiDi; English-led lines and quoted Arabic filenames in English errors stay left-aligned.
+- Added three alignment modes in **Settings → Appearance** (`rtl_align`): `Auto` (default, container-bounded across primary and alternate screens), `Primary only` (primary screen only, leaving `?1049h` TUIs at their grid coordinates), and `Left`.
+- Fixed trailing spaces after an embedded English word inside an Arabic sentence (`تمام ineeed `) so the space and caret move left of the English word instead of walking rightward over the preceding Arabic word.
+- Fixed Space key input inside the Agent panel editor (`draw_editor_box`) so trailing spaces after Arabic advance the caret cleanly, and added first-strong right-alignment inside both the Agent panel and Composer input boxes.
+- Added Arabic folding (tashkeel, tatweel, alef/hamza, teh marbuta, alef maksura, presentation forms) to single-pane scrollback search (`Ctrl+Shift+F`).
+
+### Terminal Protocols & Rendering
+
+- **Kitty Graphics Protocol**: Pure safe-Rust APC parser (PNG, RGBA, RGB, chunked `m=1/0` transfers, query/transmit/put/delete, 32 MiB/pane cap) with a cached `wgpu` textured-quad pipeline and per-pane scissor clipping.
+- **Next-Gen VT modes**: Added SIMD `memchr` escape scanning for Mode `2027` emoji grapheme coalescing (ZWJ sequences, skin tones, regional indicator flags), Mode `2031` dynamic light/dark theme reporting (`?996n` / `?2031h`), explicit BiDi control (`CSI 8 h/l`), and `OSC 9;4` progress reporting surfaced in pane status.
+- **Text decorations & typography**: Added SGR 58 underline color support with wavy undercurl, dotted, and dashed underlines; added opt-in OpenType programming font ligatures (`font_ligatures`, live in **Settings → Appearance**); generalized software block cursor detection for explicit-RGB TUI cursors.
+- Added configurable scrollback history (`scrollback_lines`, `1,000`–`100,000`, live in **Settings → Behaviour**) with null-safe `config.json` deserialization.
+- Isolated `alacritty_terminal` strictly inside `twitty-core` via `twitty_core::vt`, removing it from the runtime dependencies of all other workspace crates.
+
+### AI, Composer & MCP
+
+- **Interactive Agent / Provider / Model pickers**: Clicking the Agent panel CLI/provider pill, the Composer model pill, or right-clicking the top-bar agent pill opens a native menu with all local CLIs (`codex`, `claude`, `opencode`, `gemini`, `agy`), direct API providers (`Claude`, `OpenAI`, `Gemini`, `Ollama`), curated model presets, and a direct link to **Settings → AI**.
+- **Composer input mode toggle**: Added a clickable mode pill (`Shell`, `AI command`, `Ask agent`) in the Composer header (`Ctrl+Shift+Space`) so pressing Enter dispatches directly to the selected mode.
+- Expanded `twitty mcp` to 14 local tools (adding `twitty_focus_pane`, `twitty_close_pane`, `twitty_new_tab`, `twitty_send_key`, and `twitty_set_status`).
+- Added `start_line`/`end_line` slicing to Agent `read_file`, `glob`/`case_insensitive` filtering to Agent `search`, and recent journal history loading.
+- Fixed Agent pane command startup race when opening a new split/tab (waits for `OSC 133 A` or 700 ms fallback with a 120 s watchdog), fixed HTTP provider error mapping (`404`/`429`/`5xx`), respected system proxies instead of forcing `.proxy(None)`, and updated the default Gemini model to `gemini-2.5-flash`.
+
+### Workspace, Review & SSH
+
+- Added drag-and-drop file support (`DroppedFile`), pasting shell-quoted paths into the active pane, Agent panel, Composer, or Review comment box.
+- Made the Git Review panel resizable by dragging its edge, persisted via `review_panel_width`.
+- Added right-click on the sidebar toggle button (and keyboard actions) to collapse all open side panels together.
+- Aligned `twitty-remote` `ReplayBuffer` rollover on UTF-8 and ANSI CSI boundaries to prevent corrupted partial escape sequences on SSH reconnect.
+
 ## 4.1.0 - 2026-11-27
 
 ### AI

@@ -7,7 +7,7 @@
 
 use super::keybindings::KeyBindings;
 use crate::layout::FocusDir;
-use alacritty_terminal::term::TermMode;
+use twitty_core::vt::TermMode;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -69,6 +69,8 @@ pub enum InputAction {
     SelectTab(usize),
     /// Show or hide the workspace sidebar.
     ToggleSidebar,
+    /// Hide every open side panel (sidebar, agent panel, code review), or restore them.
+    ToggleSidePanels,
     /// Focus the next pane with an unseen notification.
     NextAttention,
     JumpUnread,

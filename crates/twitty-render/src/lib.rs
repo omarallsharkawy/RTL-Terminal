@@ -9,5 +9,6 @@ pub mod scene;
 pub mod shapes;
 pub mod text;
 
+pub use gpu::image_pipeline::ImageDraw;
 pub use twitty_core::style;
 pub use twitty_style::{cards, metrics, ui_style};

@@ -10,7 +10,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-alacritty_terminal.workspace = true
 anyhow.workspace = true
 arboard.workspace = true
 memchr.workspace = true

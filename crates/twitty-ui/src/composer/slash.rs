@@ -37,14 +37,16 @@ pub enum Agent {
     Gemini,
     /// Google Antigravity's CLI (`agy`).
     Antigravity,
+    OpenCode,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 4] = [
+    pub const ALL: [Agent; 5] = [
         Agent::Claude,
         Agent::Codex,
         Agent::Gemini,
         Agent::Antigravity,
+        Agent::OpenCode,
     ];
 
     pub fn program(self) -> &'static str {
@@ -53,6 +55,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Gemini => "gemini",
             Agent::Antigravity => "agy",
+            Agent::OpenCode => "opencode",
         }
     }
 
@@ -62,6 +65,7 @@ impl Agent {
             Agent::Codex => "Codex",
             Agent::Gemini => "Gemini",
             Agent::Antigravity => "Antigravity",
+            Agent::OpenCode => "OpenCode",
         }
     }
 
@@ -754,6 +758,17 @@ fn builtins(agent: Agent) -> &'static [(&'static str, &'static str)] {
             ("stats", en!("Show session stats")),
             ("settings", en!("Open settings")),
             ("quit", en!("Exit Gemini CLI")),
+        ],
+        Agent::OpenCode => &[
+            ("connect", en!("Connect an AI provider")),
+            ("models", en!("Choose the model")),
+            ("new", en!("Start a new session")),
+            ("compact", en!("Summarize the conversation")),
+            ("undo", en!("Undo the last edit")),
+            ("redo", en!("Redo the last undone edit")),
+            ("init", en!("Create AGENTS.md")),
+            ("share", en!("Share the session")),
+            ("help", en!("Show help")),
         ],
     }
 }

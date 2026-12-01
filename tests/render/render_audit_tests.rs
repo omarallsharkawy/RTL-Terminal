@@ -70,3 +70,31 @@ fn preedit_hides_the_text_under_it() {
     let [left, right] = bounds_outside(pane, -10.0, 250.0);
     assert!(left.right <= left.left && right.right <= right.left);
 }
+
+#[test]
+fn undercurl_and_sgr58_underline_color_emit_wavy_colored_quads() {
+    let palette = Palette::default();
+    let mut term = Terminal::new(20, 2, |_| {});
+    // SGR 4:3 (undercurl) + SGR 58;2;255;0;0 (red underline color) on "err"
+    term.process_bytes(b"\x1b[4:3;58;2;255;0;0merr\x1b[0m");
+    let (lines, _) = term.snapshot();
+    let quads = twitty_render::scene::row_quads::build_row_quads(
+        &palette,
+        false,
+        (9.0, 22.0, 14.5),
+        &lines[0],
+        &[],
+    );
+    // 3 cells of undercurl must produce multiple wavy quads in red, not 1 flat line per cell.
+    assert!(
+        quads.len() > 6,
+        "expected wavy undercurl quads, got {}",
+        quads.len()
+    );
+    assert!(
+        quads
+            .iter()
+            .all(|q| q.4[0] > 0.9 && q.4[1] < 0.1 && q.4[2] < 0.1),
+        "expected SGR 58 red underline color on every undercurl quad"
+    );
+}

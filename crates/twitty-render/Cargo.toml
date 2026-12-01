@@ -9,7 +9,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-alacritty_terminal.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 cosmic_text.workspace = true

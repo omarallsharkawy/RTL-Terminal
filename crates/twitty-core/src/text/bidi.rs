@@ -21,6 +21,19 @@ pub(crate) fn is_rtl_char(c: char) -> bool {
     matches!(bidi_class(c), BidiClass::R | BidiClass::AL)
 }
 
+/// True when the first strongly directional character in `cells` is RTL (`BidiClass::R` or
+/// `BidiClass::AL`), matching UAX #9 paragraph direction.
+pub(crate) fn first_strong_is_rtl(cells: &[CellData]) -> bool {
+    for cell in cells {
+        match bidi_class(cell.c) {
+            BidiClass::R | BidiClass::AL => return true,
+            BidiClass::L => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// True when the last strong character is Arabic/Hebrew and only neutrals (spaces, punctuation,
 /// symbols) follow it. Digits are excluded: numbers are isolated and keep their own side.
 pub(crate) fn trails_rtl_neutrals(cells: &[CellData]) -> bool {

@@ -137,10 +137,62 @@ impl Drop for TempOutputFile {
     }
 }
 
+/// Extract a human-readable preview from incremental CLI stdout (unwrapping partial JSON
+/// envelopes like `{"type":"message","text":"..."}` when present so streaming looks natural).
+fn live_preview(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(Response::Message { text }) = serde_json::from_str(trimmed) {
+        return text;
+    }
+    if let Ok(Response::Tool { plan, name, .. }) = serde_json::from_str(trimmed) {
+        return if plan.trim().is_empty() {
+            format!("Preparing tool: {name}…")
+        } else {
+            plan
+        };
+    }
+    // Partial JSON stream heuristic: extract decoded text after `"text":"` or `"plan":"`.
+    for marker in [r#""text":""#, r#""text": ""#, r#""plan":""#, r#""plan": ""#] {
+        if let Some(idx) = trimmed.find(marker) {
+            let rest = &trimmed[idx + marker.len()..];
+            let mut out = String::new();
+            let mut escape = false;
+            for ch in rest.chars() {
+                if escape {
+                    match ch {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        'r' => {}
+                        other => out.push(other),
+                    }
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    break;
+                } else {
+                    out.push(ch);
+                }
+            }
+            if !out.trim().is_empty() {
+                return out;
+            }
+        }
+    }
+    if trimmed.starts_with('{') {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
 pub(super) fn complete(
     program: &str,
     request: &ProviderRequest,
     cancel: &Cancellation,
+    preview: &mut dyn FnMut(String),
 ) -> Result<ProviderTurn, ProviderError> {
     let stem = std::path::Path::new(program)
         .file_stem()
@@ -195,26 +247,35 @@ pub(super) fn complete(
     // argv for maximum compatibility, and pipe larger multi-turn prompts via stdin to avoid E2BIG.
     const CLI_ARGV_PROMPT_LIMIT: usize = 64 * 1024;
     let output_limit = MAX_AI_OUTPUT_BYTES.min(request.max_output_tokens as usize * 4);
+    let mut emit_preview = |raw: &str| {
+        let text = live_preview(raw);
+        if !text.is_empty() {
+            preview(text);
+        }
+    };
     let stdout = if prompt.len() > CLI_ARGV_PROMPT_LIMIT {
         let placeholder = match stem.as_deref() {
             Some("codex") => "-",
             _ => "",
         };
         let argv = non_interactive_argv(&argv, placeholder);
-        crate::ai::runner::run_agent_command_with_stdin(
+        crate::ai::runner::run_agent_command_streaming(
             &argv,
-            prompt.as_bytes(),
+            Some(prompt.as_bytes()),
             request.timeout,
             output_limit,
             &cancel.flag,
+            &mut emit_preview,
         )
     } else {
         let argv = non_interactive_argv(&argv, &prompt);
-        crate::ai::runner::run_agent_command_blocking(
+        crate::ai::runner::run_agent_command_streaming(
             &argv,
+            None,
             request.timeout,
             output_limit,
             &cancel.flag,
+            &mut emit_preview,
         )
     }
     .map_err(|error| match error {

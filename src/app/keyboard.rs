@@ -1,6 +1,6 @@
 //! Keys, input-method text, the search bar, and the shortcut actions they trigger.
 
-use alacritty_terminal::index::Direction;
+use crate::vt::Direction;
 use std::time::Instant;
 use winit::event::{Ime, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -256,6 +256,7 @@ impl App {
             InputAction::SelectTab(index) => self.set_active_tab(index),
             InputAction::NextAttention => self.focus_next_attention(),
             InputAction::ToggleSidebar => self.toggle_sidebar(),
+            InputAction::ToggleSidePanels => self.toggle_all_side_panels(),
             InputAction::CommandPalette => self.open_palette(PaletteMode::Commands),
             InputAction::NotificationList => self.open_palette(PaletteMode::Notifications),
             InputAction::SearchAll => self.open_palette(PaletteMode::Search),

@@ -39,6 +39,21 @@ pub struct TwittyConfig {
     pub reduce_motion: bool,
     /// Render OSC 133 command blocks on the main screen as rounded cards with a hover toolbar.
     pub block_cards: bool,
+    /// Enable OpenType programming font ligatures (`->`, `!=`, `===`) in terminal grid text.
+    #[serde(default, deserialize_with = "deserialize_bool_default_false")]
+    pub font_ligatures: bool,
+    /// Alignment for Arabic-first terminal paragraphs: `"auto"` (right-aligned) or `"left"`.
+    #[serde(
+        default = "default_rtl_align",
+        deserialize_with = "deserialize_rtl_align"
+    )]
+    pub rtl_align: String,
+    /// Lines of scrollback history retained per terminal pane (`1_000..=100_000`, default `10_000`).
+    #[serde(
+        default = "default_scrollback_lines",
+        deserialize_with = "deserialize_scrollback_lines"
+    )]
+    pub scrollback_lines: usize,
     /// Blink the cursor, unless the running program asks for a steady one (DECSCUSR).
     pub cursor_blink: bool,
     /// Where the workspace sidebar sits: "right", "left" or "hidden".
@@ -46,6 +61,15 @@ pub struct TwittyConfig {
     pub sidebar: String,
     /// Sidebar width in logical pixels.
     pub sidebar_width: f32,
+    /// Saved docked Agent panel width in logical pixels (`None` = default fraction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_panel_width: Option<f32>,
+    /// Saved docked Git review panel width in logical pixels (`None` = default 45% fraction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_panel_width: Option<f32>,
+    /// Where the docked Agent panel sits: `"auto"` (follows UI language), `"left"`, or `"right"`.
+    #[serde(default = "default_agent_panel_side")]
+    pub agent_panel_side: String,
     /// Show a desktop notification when a program in an unfocused pane asks for attention
     /// (OSC 9/99/777).
     pub desktop_notifications: bool,
@@ -82,6 +106,24 @@ pub struct TwittyConfig {
     /// Default agent provider (`"cli"`, `"anthropic"`, `"openai"`, `"gemini"`, `"ollama"`, or unset for auto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_default_provider: Option<String>,
+    /// Optional model override passed to the active CLI agent (`--model=...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_cli_model: Option<String>,
+    /// Optional model override for Anthropic Messages API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_anthropic_model: Option<String>,
+    /// Optional model override for OpenAI / OpenAI-compatible Chat Completions API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_openai_model: Option<String>,
+    /// Optional custom base URL for OpenAI-compatible endpoints (OpenRouter, DeepSeek, Groq, vLLM…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_openai_base_url: Option<String>,
+    /// Optional model override for Google Gemini API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_gemini_model: Option<String>,
+    /// Optional model override for local Ollama.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_ollama_model: Option<String>,
     /// Local Ollama server URL (default `http://127.0.0.1:11434`).
     #[serde(default = "default_ollama_url")]
     pub ai_ollama_url: String,
@@ -135,9 +177,15 @@ impl Default for TwittyConfig {
             pane_headers: true,
             reduce_motion: false,
             block_cards: true,
+            font_ligatures: false,
+            rtl_align: default_rtl_align(),
+            scrollback_lines: default_scrollback_lines(),
             cursor_blink: true,
             sidebar: "right".into(),
             sidebar_width: crate::layout::DEFAULT_SIDEBAR_WIDTH,
+            agent_panel_width: None,
+            review_panel_width: None,
+            agent_panel_side: default_agent_panel_side(),
             desktop_notifications: true,
             control_socket: true,
             cmux_compat: true,
@@ -151,6 +199,12 @@ impl Default for TwittyConfig {
             ai_agent: None,
             ai_timeout_secs: 60,
             ai_default_provider: None,
+            ai_cli_model: None,
+            ai_anthropic_model: None,
+            ai_openai_model: None,
+            ai_openai_base_url: None,
+            ai_gemini_model: None,
+            ai_ollama_model: None,
             ai_ollama_url: default_ollama_url(),
             ai_monthly_cost_cap_usd: None,
             ai_project_allow_list: std::collections::BTreeMap::new(),
@@ -162,6 +216,10 @@ impl Default for TwittyConfig {
             keep_file: false,
         }
     }
+}
+
+fn default_agent_panel_side() -> String {
+    "auto".into()
 }
 
 /// Color overrides. Every field is optional; values are `#rgb` or `#rrggbb`.
@@ -437,7 +495,33 @@ impl TwittyConfig {
         } else {
             defaults.background_opacity
         };
+        let rtl_norm = self.rtl_align.trim().to_ascii_lowercase();
+        self.rtl_align = match rtl_norm.as_str() {
+            "auto" | "primary" | "left" => rtl_norm,
+            _ => default_rtl_align(),
+        };
+        self.scrollback_lines = self.scrollback_lines.clamp(
+            twitty_core::terminal::MIN_SCROLLBACK_LINES,
+            twitty_core::terminal::MAX_SCROLLBACK_LINES,
+        );
         self.sidebar_width = crate::layout::clamp_sidebar_width(self.sidebar_width);
+        self.agent_panel_width = self.agent_panel_width.filter(|w| w.is_finite()).map(|w| {
+            w.clamp(
+                crate::ui::agent_panel::MIN_PANEL_PX,
+                crate::ui::agent_panel::MAX_PANEL_PX,
+            )
+        });
+        self.review_panel_width = self.review_panel_width.filter(|w| w.is_finite()).map(|w| {
+            w.clamp(
+                crate::review::layout::MIN_PANEL_PX,
+                crate::review::layout::MAX_PANEL_PX,
+            )
+        });
+        let side_norm = self.agent_panel_side.trim().to_ascii_lowercase();
+        self.agent_panel_side = match side_norm.as_str() {
+            "left" | "right" | "auto" => side_norm,
+            _ => default_agent_panel_side(),
+        };
         if self
             .sidebar
             .parse::<crate::layout::SidebarPosition>()
@@ -480,6 +564,23 @@ impl TwittyConfig {
         };
         if self.ai_ollama_url.trim().is_empty() {
             self.ai_ollama_url = default_ollama_url();
+        }
+        for opt in [
+            &mut self.ai_cli_model,
+            &mut self.ai_anthropic_model,
+            &mut self.ai_openai_model,
+            &mut self.ai_openai_base_url,
+            &mut self.ai_gemini_model,
+            &mut self.ai_ollama_model,
+        ] {
+            if let Some(val) = opt.as_mut() {
+                let trimmed = val.trim().to_owned();
+                if trimmed.is_empty() {
+                    *opt = None;
+                } else {
+                    *val = trimmed;
+                }
+            }
         }
         if let Some(cap) = self.ai_monthly_cost_cap_usd {
             if !cap.is_finite() || cap <= 0.0 {
@@ -677,4 +778,33 @@ pub fn available_external_theme_names() -> Vec<String> {
     TwittyConfig::themes_dir()
         .map(|dir| external_theme_names_in(&dir))
         .unwrap_or_default()
+}
+
+fn default_scrollback_lines() -> usize {
+    twitty_core::terminal::SCROLLBACK_LINES
+}
+
+fn deserialize_scrollback_lines<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<usize>::deserialize(deserializer)?.unwrap_or_else(default_scrollback_lines))
+}
+
+fn default_rtl_align() -> String {
+    "auto".into()
+}
+
+fn deserialize_rtl_align<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_rtl_align))
+}
+
+fn deserialize_bool_default_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
 }

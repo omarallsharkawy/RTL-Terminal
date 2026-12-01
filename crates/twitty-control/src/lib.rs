@@ -10,6 +10,7 @@
 pub mod claude_hook;
 pub mod cli;
 pub mod client;
+pub mod mcp;
 pub mod paths;
 pub mod protocol;
 pub mod server;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lightweight wrapper for Google Antigravity CLI (`agy`) so interactive sessions inside
-# Twitty report working / needs-input / done status and notifications over Twitty's
-# control socket without modifying user settings files.
+# Twitty report working / done status over Twitty's control socket without passing
+# unsupported flags or modifying user settings files.
 
 find_real_agy() {
     local self_dir
@@ -22,16 +22,20 @@ find_real_agy() {
     return 1
 }
 
+twitty_bin_path() {
+    local bin="${TWITTY_BIN:-}"
+    if [[ -z "$bin" || ! -x "$bin" ]]; then
+        bin="$(command -v twitty 2>/dev/null || true)"
+    fi
+    [[ -n "$bin" && -x "$bin" ]] || return 1
+    printf '%s' "$bin"
+}
+
 twitty_socket_available() {
     local socket="${TWITTY_SOCKET:-${CMUX_SOCKET_PATH:-}}"
     [[ -n "$socket" && -S "$socket" ]] || return 1
-
-    local twitty_bin="${TWITTY_BIN:-}"
-    if [[ -z "$twitty_bin" || ! -x "$twitty_bin" ]]; then
-        twitty_bin="$(command -v twitty 2>/dev/null || true)"
-    fi
-    [[ -n "$twitty_bin" && -x "$twitty_bin" ]] || return 1
-
+    local twitty_bin
+    twitty_bin="$(twitty_bin_path)" || return 1
     TWITTY_CLI_TIMEOUT_MS=750 \
         "$twitty_bin" ctl system.ping >/dev/null 2>&1
 }
@@ -62,6 +66,7 @@ for arg in "$@"; do
     esac
 done
 
-HOOKS_JSON='{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook session-start","timeout":10}]}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook stop","timeout":10}]}],"SessionEnd":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook session-end","timeout":1}]}],"Notification":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook notification","timeout":10}]}],"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook prompt-submit","timeout":10}]}],"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"\"${TWITTY_BIN:-twitty}\" claude-hook pre-tool-use","timeout":5,"async":true}]}]}}'
-
-exec "$REAL_AGY" --settings "$HOOKS_JSON" "$@"
+TWITTY_BIN_RESOLVED="$(twitty_bin_path)" || exec "$REAL_AGY" "$@"
+"$TWITTY_BIN_RESOLVED" claude-hook session-start </dev/null >/dev/null 2>&1 || true
+trap '"$TWITTY_BIN_RESOLVED" claude-hook session-end </dev/null >/dev/null 2>&1 || true' EXIT
+"$REAL_AGY" "$@"

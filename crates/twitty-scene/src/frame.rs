@@ -1,9 +1,9 @@
 //! One frame on the CPU: every quad back to front and every text run, built from the panes
 //! without touching the GPU, so the whole layout can be tested headless.
 
-use alacritty_terminal::vte::ansi::CursorShape;
 use cosmic_text::Buffer;
 use glyphon::TextBounds;
+use twitty_core::vt::CursorShape;
 
 use super::blocks::{self, Badge, BlockPaint};
 use super::chrome;

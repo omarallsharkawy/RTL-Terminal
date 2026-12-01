@@ -27,10 +27,13 @@ impl AgentDrawer<'_, '_> {
         let s = self.style;
         let selected = self.view.selected_step == Some(entry.step.id);
         let card_focused = self.view.focused && self.view.focus == AgentFocus::Card && selected;
+        let is_user = matches!(entry.step.kind, StepKind::UserMessage { .. });
         let is_denied = matches!(entry.step.kind, StepKind::Denied { .. })
             || entry.step.status == StepStatus::Denied;
         let fill = if is_denied {
             s.bg1.mix(s.danger, 0.10)
+        } else if is_user {
+            s.bg1.mix(s.accent, 0.12)
         } else if selected {
             s.bg2
         } else {
@@ -40,6 +43,8 @@ impl AgentDrawer<'_, '_> {
             Some(s.accent)
         } else if is_denied {
             Some(s.danger.mix(s.border, 0.45))
+        } else if is_user {
+            Some(s.accent.mix(s.border, 0.55))
         } else {
             Some(s.border)
         };
@@ -133,30 +138,57 @@ impl AgentDrawer<'_, '_> {
         let mono_lh = self.ctx.metrics.line_height.max(s.px(17.0));
 
         match &entry.step.kind {
-            StepKind::Plan { text } => {
+            StepKind::UserMessage { text } => {
                 self.push_label(
                     title_rect,
-                    self.lang().t("Plan"),
+                    self.lang().t("You"),
                     UiSize::Small,
                     UiWeight::Semibold,
                     self.start_align(),
-                    s.text_dim,
+                    s.accent,
                     Some(clip),
                 );
-                let max_lines = if entry.expanded {
-                    24
-                } else {
-                    PLAN_COLLAPSED_LINES
-                };
                 self.draw_model_paragraph(
                     text,
                     inner.x,
                     title_rect.bottom() + s.px(4.0),
                     inner.w,
-                    max_lines,
+                    12,
                     s.text,
                     clip,
                 );
+            }
+            StepKind::Plan { text } => {
+                let thinking = text.trim().is_empty() && entry.step.status == StepStatus::Running;
+                self.push_label(
+                    title_rect,
+                    if thinking {
+                        self.lang().t("Thinking…")
+                    } else {
+                        self.lang().t("Plan")
+                    },
+                    UiSize::Small,
+                    UiWeight::Semibold,
+                    self.start_align(),
+                    if thinking { s.accent } else { s.text_dim },
+                    Some(clip),
+                );
+                if !thinking {
+                    let max_lines = if entry.expanded {
+                        24
+                    } else {
+                        PLAN_COLLAPSED_LINES
+                    };
+                    self.draw_model_paragraph(
+                        text,
+                        inner.x,
+                        title_rect.bottom() + s.px(4.0),
+                        inner.w,
+                        max_lines,
+                        s.text,
+                        clip,
+                    );
+                }
             }
             StepKind::Read {
                 tool,

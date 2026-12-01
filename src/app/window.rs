@@ -1,7 +1,6 @@
 //! The window and its renderer. Every call into the renderer lives in this file.
 
-use alacritty_terminal::index::Side;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, Rgb};
+use crate::vt::{AnsiColor, Rgb, Side};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -67,8 +66,10 @@ struct LayoutKey {
     sidebar: (SidebarPosition, f32),
     top_bar: bool,
     review_open: bool,
+    review_panel_width_tenths: Option<u32>,
     agent_panel_open: bool,
     agent_panel_width_tenths: Option<u32>,
+    agent_panel_dock_left: bool,
     language: UiLanguage,
 }
 
@@ -85,6 +86,8 @@ pub(super) struct Appearance {
     pub opacity: f32,
     pub cursor_style: String,
     pub block_cards: bool,
+    pub font_ligatures: bool,
+    pub rtl_align: twitty_core::text::shaper::RtlAlignMode,
     pub reduce_motion: bool,
     pub sidebar: SidebarPosition,
     pub sidebar_width: f32,
@@ -103,6 +106,8 @@ impl Appearance {
             opacity: config.background_opacity,
             cursor_style: config.cursor_style.clone(),
             block_cards: config.block_cards,
+            font_ligatures: config.font_ligatures,
+            rtl_align: twitty_core::text::shaper::RtlAlignMode::from_config(&config.rtl_align),
             reduce_motion: config.reduce_motion,
             sidebar: config.sidebar.parse().unwrap_or_default(),
             sidebar_width: config.sidebar_width,
@@ -144,10 +149,18 @@ pub(super) struct Window {
     ports: HashMap<PaneId, Vec<u16>>,
     /// The code review panel is open (it takes the right part of the pane area).
     review_open: bool,
+    /// Optional user-dragged logical width for the code review panel.
+    review_panel_width: Option<f32>,
     /// The docked Agent side panel is open.
     agent_panel_open: bool,
     /// Optional user-dragged logical width for the Agent side panel.
     agent_panel_width: Option<f32>,
+    /// True when the docked Agent side panel sits on the left of the terminal area.
+    agent_panel_dock_left: bool,
+    /// Whether the Warp-style command composer is currently open.
+    composer_open: bool,
+    /// Active local coding CLI name displayed in the top bar Agent pill (e.g. `codex`).
+    active_cli: Option<String>,
 }
 
 impl Window {
@@ -185,8 +198,23 @@ impl Window {
             notifications: crate::notify::DesktopNotifier::default(),
             ports: HashMap::new(),
             review_open: false,
+            review_panel_width: None,
             agent_panel_open: false,
             agent_panel_width: None,
+            agent_panel_dock_left: false,
+            composer_open: false,
+            active_cli: None,
+        }
+    }
+
+    pub(super) fn set_top_bar_status(&mut self, composer_open: bool, active_cli: Option<&str>) {
+        self.composer_open = composer_open;
+        let next = active_cli
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if self.active_cli != next {
+            self.active_cli = next;
         }
     }
 
@@ -276,8 +304,10 @@ impl Window {
             sidebar: (self.sidebar.position, self.sidebar_width),
             top_bar: self.top_bar,
             review_open: self.review_open,
+            review_panel_width_tenths: self.review_panel_width.map(|w| (w * 10.0).round() as u32),
             agent_panel_open: self.agent_panel_open,
             agent_panel_width_tenths: self.agent_panel_width.map(|w| (w * 10.0).round() as u32),
+            agent_panel_dock_left: self.agent_panel_dock_left,
             language: self.language,
         };
         let mut cached = self.layout_cache.borrow_mut();
@@ -294,19 +324,20 @@ impl Window {
         .with_language(key.language);
         if key.review_open {
             // The review panel takes the right part of what the sidebar leaves to the panes.
-            let (content, review) = crate::review::layout::split_content(
+            let (content, review) = crate::review::layout::split_content_with_width(
                 layout.content,
                 key.surface.0,
                 key.metrics.scale,
+                self.review_panel_width,
             );
             layout.content = content;
             layout.review = review;
         } else if key.agent_panel_open {
-            let (content, agent) = crate::ui::agent_panel::split_agent_content(
+            let (content, agent) = crate::ui::agent_panel::split_agent_content_on_side(
                 layout.content,
                 key.metrics.scale,
                 self.agent_panel_width,
-                key.language,
+                key.agent_panel_dock_left,
             );
             layout.content = content;
             layout.agent_panel = agent;
@@ -321,15 +352,33 @@ impl Window {
         self.review_open = open;
     }
 
+    /// Set the optional user-dragged logical width for the code review panel.
+    pub(super) fn set_review_panel_width(&mut self, width: Option<f32>) {
+        self.review_panel_width = width;
+    }
+
+    /// Full tab content rectangle (terminal panes + review panel combined) for divider dragging.
+    pub(super) fn review_tab_content_rect(&self, ws: &Workspace) -> Option<Rect> {
+        let layout = self.layout(ws.tabs().len())?;
+        let review = layout.review?;
+        Some(Rect::new(
+            layout.content.x.min(review.x),
+            layout.content.y,
+            layout.content.w + review.w,
+            layout.content.h,
+        ))
+    }
+
     /// Where the review panel is drawn, while it is open and fits.
     pub(super) fn review_rect(&self, ws: &Workspace) -> Option<Rect> {
         self.layout(ws.tabs().len())?.review
     }
 
     /// Open or close the docked Agent side panel area.
-    pub(super) fn set_agent_panel_open(&mut self, open: bool, width: Option<f32>) {
+    pub(super) fn set_agent_panel_open(&mut self, open: bool, width: Option<f32>, dock_left: bool) {
         self.agent_panel_open = open;
         self.agent_panel_width = width;
+        self.agent_panel_dock_left = dock_left;
     }
 
     /// Where the Agent side panel is drawn, while open and fitting.
@@ -456,6 +505,13 @@ impl Window {
         }
     }
 
+    /// Hand visible Kitty Graphics inline images for the active tab to the renderer.
+    pub(super) fn set_pane_images(&mut self, images: Vec<twitty_render::ImageDraw>) {
+        if let Some(ref mut r) = self.renderer {
+            r.set_pane_images(images);
+        }
+    }
+
     pub(super) fn tooltip_shown(&self) -> bool {
         self.tooltip_shown
     }
@@ -529,6 +585,46 @@ impl Window {
         self.layout(ws.tabs().len())
             .and_then(|layout| layout.sidebar)
             .is_some_and(|area| area.contains(x, y))
+    }
+
+    /// Hit rectangle along the inner draggable border of the Tabs Sidebar.
+    pub(super) fn sidebar_divider_rect(&self, ws: &Workspace) -> Option<Rect> {
+        let layout = self.layout(ws.tabs().len())?;
+        let area = layout.sidebar?;
+        let scale = self.metrics()?.scale.max(1.0);
+        let hit_w = 10.0 * scale;
+        let edge_x = match self.sidebar.position {
+            SidebarPosition::Left => area.right(),
+            SidebarPosition::Right => area.x,
+            SidebarPosition::Hidden => return None,
+        };
+        Some(Rect::new(edge_x - hit_w * 0.5, area.y, hit_w, area.h))
+    }
+
+    /// Convert pointer X coordinate into a clamped logical width for the Tabs Sidebar.
+    pub(super) fn sidebar_width_from_drag(&self, x: f64) -> Option<f32> {
+        let r = self.renderer.as_ref()?;
+        let (surface_w, _) = r.surface_size();
+        let scale = r.metrics().scale.max(1.0);
+        let raw_phys = match self.sidebar.position {
+            SidebarPosition::Left => x as f32,
+            SidebarPosition::Right => surface_w - x as f32,
+            SidebarPosition::Hidden => return None,
+        };
+        Some(crate::layout::clamp_sidebar_width(raw_phys / scale))
+    }
+
+    pub(super) fn set_sidebar_width(&mut self, width: f32) -> bool {
+        let clamped = crate::layout::clamp_sidebar_width(width);
+        if (self.sidebar_width - clamped).abs() < 0.25 {
+            return false;
+        }
+        self.sidebar_width = clamped;
+        true
+    }
+
+    pub(super) fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
     }
 
     pub(super) fn notify(
@@ -734,6 +830,12 @@ impl Window {
         if changed!(block_cards) {
             r.set_block_cards(next.block_cards);
         }
+        if changed!(font_ligatures) {
+            r.set_font_ligatures(next.font_ligatures);
+        }
+        if changed!(rtl_align) {
+            r.set_rtl_align_mode(next.rtl_align);
+        }
         if changed!(reduce_motion) {
             r.set_reduce_motion(next.reduce_motion);
             self.motion = ChromeAnimations::new(next.reduce_motion);
@@ -824,9 +926,14 @@ impl Window {
             // Docked side panels handle their own pointer input.
             return Hit::Nothing;
         }
-        if let Some(hit) = TopBarLayout::new(layout.top_bar, r.metrics().scale, self.diff(ws))
-            .with_language(self.language)
-            .hit(x, y)
+        if let Some(hit) = TopBarLayout::new_with_agent(
+            layout.top_bar,
+            r.metrics().scale,
+            self.diff(ws),
+            self.active_cli.as_deref(),
+        )
+        .with_language(self.language)
+        .hit(x, y)
         {
             return hit;
         }
@@ -1036,11 +1143,19 @@ impl Window {
             .collect();
         let chrome = ChromeView {
             layout: &layout,
-            top: TopBarLayout::new(layout.top_bar, metrics.scale, diff)
-                .with_language(self.language),
+            top: TopBarLayout::new_with_agent(
+                layout.top_bar,
+                metrics.scale,
+                diff,
+                self.active_cli.as_deref(),
+            )
+            .with_language(self.language),
             diff,
             unread: history.unseen(),
             sidebar_visible: self.sidebar_view.is_some(),
+            agent_open: self.agent_panel_open,
+            composer_open: self.composer_open,
+            active_cli: self.active_cli.as_deref(),
             hover: self.chrome_hover,
             hover_tab,
             language: self.language,
@@ -1231,8 +1346,13 @@ impl App {
             toasts: self.toasts.visible(),
             tooltip: self.sync_tooltip(now),
         };
+        self.window.set_top_bar_status(
+            views.composer.is_some(),
+            self.agent_panel.state.active_cli.as_deref(),
+        );
         self.window.set_overlays(views);
-        let (panes, dividers) = self.frame();
+        let (panes, dividers, images) = self.frame();
+        self.window.set_pane_images(images);
         let visible = self.cursor_blink.visible();
         let broadcast = self.active_tab_broadcast();
         self.window.render(
@@ -1252,18 +1372,43 @@ impl App {
     }
 
     /// Snapshot everything the renderer draws for the active tab.
-    fn frame(&self) -> (Vec<PaneFrame>, Vec<Rect>) {
+    fn frame(&self) -> (Vec<PaneFrame>, Vec<Rect>, Vec<twitty_render::ImageDraw>) {
         let Some(r) = self.window.grid() else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         };
         let focused = self.focused_id();
         let broadcast_status = self.active_tab_broadcast() && !self.window.pane_headers_enabled();
+        let metrics = self.window.metrics();
+        let mut images = Vec::new();
         let panes = self
             .ws
             .active_layout(r)
             .into_iter()
             .filter_map(|(id, rect)| {
                 let pane = self.ws.pane(id)?;
+                let grid_rect = self.window.pane_layout(rect).grid;
+                if let Some(m) = metrics {
+                    for vis in pane.terminal.visible_images() {
+                        let x = grid_rect.x + vis.col as f32 * m.char_width;
+                        let y = grid_rect.y + vis.row as f32 * m.line_height;
+                        let w = vis
+                            .cols
+                            .map(|c| c as f32 * m.char_width)
+                            .unwrap_or(vis.image.width as f32);
+                        let h = vis
+                            .rows
+                            .map(|r| r as f32 * m.line_height)
+                            .unwrap_or(vis.image.height as f32);
+                        images.push(twitty_render::ImageDraw {
+                            id: vis.image.id,
+                            width: vis.image.width,
+                            height: vis.image.height,
+                            rgba: vis.image.rgba,
+                            rect: Rect::new(x, y, w, h),
+                            clip: grid_rect,
+                        });
+                    }
+                }
                 let (lines, cursor) = pane.terminal.snapshot();
                 let status = pane
                     .ui
@@ -1277,7 +1422,7 @@ impl App {
                     });
                 Some(PaneFrame {
                     id,
-                    rect: self.window.pane_layout(rect).grid,
+                    rect: grid_rect,
                     lines,
                     cursor,
                     focused: focused == Some(id),
@@ -1292,7 +1437,7 @@ impl App {
             .into_iter()
             .map(|d| d.rect)
             .collect();
-        (panes, dividers)
+        (panes, dividers, images)
     }
 
     /// The window gained or lost keyboard focus.
@@ -1336,8 +1481,39 @@ impl App {
     pub(super) fn toggle_sidebar(&mut self) {
         self.reset_pointer_gesture();
         self.config.sidebar = self.window.sidebar.toggle().as_str().to_owned();
-        self.config_dirty = true;
+        self.schedule_config_save();
         self.apply_layout();
+    }
+
+    /// Hide every open side panel (Tabs Sidebar, Agent Panel, Code Review) at once, or restore
+    /// the previously open set when all of them are currently hidden.
+    pub(super) fn toggle_all_side_panels(&mut self) {
+        let sidebar = self.window.sidebar_visible();
+        let agent = self.agent_panel.state.is_open();
+        let review = self.review.is_open();
+        if sidebar || agent || review {
+            self.hidden_panels = Some((sidebar, agent, review));
+            if agent {
+                self.close_agent_panel();
+            }
+            if review {
+                self.close_review();
+            }
+            if sidebar {
+                self.set_sidebar_shown(false);
+            }
+        } else {
+            let (restore_sidebar, restore_agent, restore_review) =
+                self.hidden_panels.take().unwrap_or((true, false, false));
+            if restore_sidebar {
+                self.set_sidebar_shown(true);
+            }
+            if restore_agent {
+                self.toggle_agent_panel();
+            } else if restore_review {
+                self.toggle_review();
+            }
+        }
     }
 
     pub(super) fn set_sidebar_shown(&mut self, visible: bool) {

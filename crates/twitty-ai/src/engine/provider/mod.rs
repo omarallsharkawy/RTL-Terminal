@@ -162,6 +162,7 @@ pub enum Message {
 pub struct ProviderRequest {
     pub kind: ProviderKind,
     pub model: String,
+    pub openai_base_url: Option<String>,
     pub system: String,
     pub messages: Vec<Message>,
     pub tools: Vec<Value>,
@@ -175,6 +176,9 @@ pub enum ProviderError {
     Timeout,
     Configuration,
     Credential,
+    NotFound,
+    RateLimited,
+    ServerError,
     Unavailable,
     Protocol,
     TooLarge,
@@ -187,6 +191,9 @@ impl ProviderError {
             Self::Timeout => twitty_core::language::t("Provider request timed out"),
             Self::Configuration => twitty_core::language::t("Invalid provider settings"),
             Self::Credential => twitty_core::language::t("Provider key unavailable"),
+            Self::NotFound => twitty_core::language::t("Provider model not found"),
+            Self::RateLimited => twitty_core::language::t("Provider rate limit exceeded"),
+            Self::ServerError => twitty_core::language::t("Provider server error"),
             Self::Unavailable => twitty_core::language::t("Provider request failed"),
             Self::Protocol => twitty_core::language::t("Invalid or incomplete provider response"),
             Self::TooLarge => twitty_core::language::t("Provider response too large"),
@@ -217,8 +224,71 @@ impl Provider for BuiltInProvider {
         text: &mut dyn FnMut(String),
     ) -> Result<ProviderTurn, ProviderError> {
         match &request.kind {
-            ProviderKind::Cli { program } => cli::complete(program, request, cancel),
+            ProviderKind::Cli { program } => cli::complete(program, request, cancel, text),
             _ => http::complete(request, self.secrets.as_ref(), cancel, text),
         }
     }
+}
+
+/// Lightweight, zero-token connection check for Settings → AI ("Test connection").
+pub fn test_connection(
+    config: &crate::engine::EngineConfig,
+    secrets: &dyn SecretStore,
+) -> Result<String, String> {
+    match &config.provider {
+        ProviderKind::Cli { program } => {
+            let cancel = crate::ai::AiCancel::new();
+            let argv = vec![program.clone(), "--version".to_owned()];
+            match crate::ai::runner::run_command_blocking(
+                &argv,
+                std::time::Duration::from_secs(5),
+                2048,
+                &cancel,
+            ) {
+                Ok(out) => {
+                    let first = out.lines().next().unwrap_or(program).trim();
+                    Ok(format!("CLI OK: {first}"))
+                }
+                Err(err) => Err(err.message_localized()),
+            }
+        }
+        _ => http::test_connection(config, secrets),
+    }
+}
+
+/// One-shot non-tool text completion through a configured HTTP/API provider (Anthropic, OpenAI,
+/// Gemini, Ollama) for Composer AI generation and Block error explanation.
+pub fn complete_one_shot(
+    config: &crate::engine::EngineConfig,
+    secrets: &dyn SecretStore,
+    prompt: &str,
+    timeout: Duration,
+    cancel: &AiCancel,
+) -> Result<String, crate::ai::AiError> {
+    let info = config.provider_info();
+    let request = ProviderRequest {
+        kind: info.kind,
+        model: info.model,
+        openai_base_url: config.openai_base_url.clone(),
+        system: String::new(),
+        messages: vec![Message::User(prompt.to_owned())],
+        tools: Vec::new(),
+        max_output_tokens: 1024,
+        timeout,
+    };
+    let cancellation = Cancellation {
+        flag: cancel.clone(),
+        interrupt: Arc::new(Mutex::new(None)),
+    };
+    let turn =
+        http::complete(&request, secrets, &cancellation, &mut |_| {}).map_err(|err| match err {
+            ProviderError::Cancelled => crate::ai::AiError::Cancelled,
+            ProviderError::Timeout => crate::ai::AiError::TimedOut(timeout.as_secs().max(1)),
+            ProviderError::TooLarge => crate::ai::AiError::OutputTooLarge,
+            other => crate::ai::AiError::SpawnFailed(other.message().to_owned()),
+        })?;
+    if turn.text.trim().is_empty() {
+        return Err(crate::ai::AiError::EmptyReply);
+    }
+    Ok(turn.text)
 }

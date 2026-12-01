@@ -1,6 +1,6 @@
 //! Shell signals: OSC 7 working directory, OSC 9/99/777 notifications and OSC 133/633 marks.
 use twitty::commands;
-use twitty::shell_integration::{parse_osc, MarkKind, Signal, MAX_PENDING_EVENTS};
+use twitty::shell_integration::{parse_osc, MarkKind, ProgressState, Signal, MAX_PENDING_EVENTS};
 use twitty::terminal::Terminal;
 
 fn term() -> Terminal {
@@ -38,8 +38,35 @@ fn notifications() {
             body: "Build done".into()
         })
     );
-    // ConEmu progress and other numbered OSC 9 commands are not notifications.
-    assert_eq!(parse_osc(b"9;4;1;50"), None);
+    // OSC 9;4 carries progress state; other numbered ConEmu commands are ignored.
+    assert_eq!(
+        parse_osc(b"9;4;1;50"),
+        Some(Signal::Progress {
+            state: ProgressState::Normal,
+            percent: Some(50),
+        })
+    );
+    assert_eq!(
+        parse_osc(b"9;4;0"),
+        Some(Signal::Progress {
+            state: ProgressState::Hidden,
+            percent: None,
+        })
+    );
+    assert_eq!(
+        parse_osc(b"9;4;2;85"),
+        Some(Signal::Progress {
+            state: ProgressState::Error,
+            percent: Some(85),
+        })
+    );
+    assert_eq!(
+        parse_osc(b"9;4;3"),
+        Some(Signal::Progress {
+            state: ProgressState::Indeterminate,
+            percent: None,
+        })
+    );
     assert_eq!(parse_osc(b"9;1"), None);
     assert_eq!(
         parse_osc("777;notify;Claude;محتاج موافقتك; يا باشا".as_bytes()),
@@ -197,4 +224,87 @@ fn command_names_are_unique_and_resolve() {
         assert!(!c.title_ar.is_empty() && !c.title_en.is_empty());
     }
     assert_eq!(commands::action("no.such"), None);
+}
+
+#[test]
+fn single_pane_search_folds_arabic_tashkeel_and_variants() {
+    use twitty::vt::Direction;
+    let mut t = Terminal::new(40, 4, |_| {});
+    t.process_bytes("أَحْمَد في مَدْرَسَةٍ جميلة\r\n".as_bytes());
+    assert!(t.search("احمد", Direction::Left));
+    assert!(t.search("مدرسه", Direction::Left));
+    assert!(t.search("جميله", Direction::Left));
+}
+
+#[test]
+fn mode_2027_mode_2031_explicit_bidi_and_emoji_coalescing() {
+    use std::sync::{Arc, Mutex};
+    let replies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&replies);
+    let mut t = Terminal::new(40, 4, move |s| sink.lock().unwrap().push(s));
+
+    // Mode 2027 grapheme clustering + DECRQM
+    t.process_bytes(b"\x1b[?2027h\x1b[?2027$p");
+    assert!(t.grapheme_clustering());
+    assert!(replies
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r == "\x1b[?2027;1$y"));
+
+    // Mode 2031 theme reporting + ?996n query + dynamic theme flip
+    t.process_bytes(b"\x1b[?2031h\x1b[?996n");
+    assert!(replies.lock().unwrap().iter().any(|r| r == "\x1b[?997;1n"));
+    t.set_dark_theme(false);
+    assert!(replies.lock().unwrap().iter().any(|r| r == "\x1b[?997;2n"));
+
+    // Explicit BiDi (CSI 8 l) suppresses implicit RTL reordering flag on snapshot rows
+    t.process_bytes("\x1b[8lمرحبا\r\n".as_bytes());
+    assert!(t.explicit_bidi());
+    let (lines, _) = t.snapshot();
+    assert!(!lines[0].has_rtl, "CSI 8 l must disable implicit RTL");
+
+    // Emoji coalescing: ZWJ 🧑‍💻 + Flag 🇪🇬 + Skin tone 👍🏽
+    t.process_bytes("\x1b[8h\x1b[2J\x1b[H🧑‍💻 🇪🇬 👍🏽".as_bytes());
+    let (lines, _) = t.snapshot();
+    let row = &lines[0];
+    // Lead cell of 🧑‍💻 holds U+1F9D1 with ZWJ + laptop folded in zerowidth.
+    assert_eq!(row.cells[0].c, '\u{1F9D1}');
+    assert!(
+        row.cells[0].zerowidth.contains(&'\u{200D}')
+            && row.cells[0].zerowidth.contains(&'\u{1F4BB}'),
+        "ZWJ emoji must coalesce into lead cell: {:?}",
+        row.cells[0].zerowidth
+    );
+    // Flag 🇪🇬 coalesced into one lead cell.
+    let flag = row
+        .cells
+        .iter()
+        .find(|c| c.c == '\u{1F1EA}')
+        .expect("flag lead");
+    assert!(
+        flag.zerowidth.contains(&'\u{1F1EC}'),
+        "flag regional indicators must coalesce: {:?}",
+        flag.zerowidth
+    );
+    // Skin tone 👍🏽 coalesced into one lead cell.
+    let thumb = row
+        .cells
+        .iter()
+        .find(|c| c.c == '\u{1F44D}')
+        .expect("thumb lead");
+    assert!(
+        thumb.zerowidth.contains(&'\u{1F3FD}'),
+        "skin tone modifier must coalesce: {:?}",
+        thumb.zerowidth
+    );
+}
+
+#[test]
+fn config_accepts_null_scrollback_lines() {
+    let cfg: twitty::config::TwittyConfig =
+        serde_json::from_str(r#"{"scrollback_lines": null, "font_ligatures": null}"#)
+            .expect("null fields must fall back to defaults");
+    assert_eq!(cfg.scrollback_lines, twitty::terminal::SCROLLBACK_LINES);
+    assert!(!cfg.font_ligatures);
 }

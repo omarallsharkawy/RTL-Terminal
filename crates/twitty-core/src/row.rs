@@ -73,9 +73,24 @@ impl CachedRow {
         };
         let in_rtl_segment = |x: f32| {
             self.segments.iter().any(|s| {
-                s.has_rtl
-                    && x >= s.seg_start as f32 * char_width
-                    && x < s.seg_end as f32 * char_width
+                if !s.has_rtl {
+                    return false;
+                }
+                let grid_l = s.seg_start as f32 * char_width;
+                let grid_r = s.seg_end as f32 * char_width;
+                let shifted = (s.seg_x - grid_l).abs() > 0.5;
+                let (l, r) = if shifted {
+                    let seg_w = s
+                        .buffer
+                        .layout_runs()
+                        .flat_map(|run| run.glyphs.iter())
+                        .map(|g| g.x + g.w)
+                        .fold(0.0_f32, f32::max);
+                    (s.seg_x, s.seg_x + seg_w.max(char_width))
+                } else {
+                    (grid_l, grid_r)
+                };
+                x >= l && x < r
             })
         };
         let hit = sized().find(|(_, (l, r))| x >= *l && x < *r).or_else(|| {
@@ -139,9 +154,30 @@ impl CachedRow {
             let only_spaces = || (seg.seg_end..col).all(|c| row.blank_cells.get(c) == Some(&true));
             if col >= seg.seg_end && col < next_start && only_spaces() {
                 let gap = (col - seg.seg_end) as f32 * char_width;
+                let min_x = if (seg.seg_x - seg.seg_start as f32 * char_width).abs() > 0.5 {
+                    seg.seg_start as f32 * char_width
+                } else {
+                    seg.seg_x
+                };
                 return match glyph_of(seg, seg.seg_end - 1) {
-                    Some((left, _, true)) => (left - gap, true),
-                    Some((_, right, false)) => (right + gap, false),
+                    Some((left, _, true)) => ((left - gap).max(min_x), true),
+                    Some((_, right, false)) => {
+                        // When an embedded LTR word sits to the left of preceding Arabic text
+                        // (e.g. `تمام ineeed` -> visual `ineeed تمام`), spaces after it must move
+                        // left of the segment rather than walking rightward across the Arabic word.
+                        let seg_bounds = seg
+                            .buffer
+                            .layout_runs()
+                            .flat_map(|run| run.glyphs.iter())
+                            .fold((f32::MAX, f32::MIN), |(l, r), g| {
+                                (l.min(seg.seg_x + g.x), r.max(seg.seg_x + g.x + g.w))
+                            });
+                        if gap > 0.0 && seg_bounds.1 > right + 1.0 {
+                            ((seg_bounds.0 - gap).max(min_x), true)
+                        } else {
+                            (right + gap, false)
+                        }
+                    }
                     None => (grid_x, false),
                 };
             }
@@ -160,32 +196,41 @@ pub fn visual_cell_extents(
     let mut visual: Vec<Option<(f32, f32)>> = vec![None; line.cells.len()];
     for seg in segments.iter().filter(|s| s.has_rtl) {
         let mut extents = seg.cell_extents(&line.cells);
-        // Arabic glyphs are usually narrower than the cells they occupy: pin the visually
-        // outermost cells to the segment's grid edges, so colored backgrounds (selections, TUI
-        // highlights) don't leave unpainted holes at the end of the text.
         let (grid_l, grid_r) = (seg.seg_start as f32 * cw, seg.seg_end as f32 * cw);
-        let sized = |e: &Option<(f32, f32)>| e.filter(|(l, r)| r > l);
-        if let Some(i) = (0..extents.len())
-            .filter(|&i| sized(&extents[i]).is_some())
-            .max_by(|&a, &b| extents[a].unwrap().1.total_cmp(&extents[b].unwrap().1))
-        {
-            if let Some((_, r)) = extents[i].as_mut() {
-                *r = grid_r;
+        let right_aligned = (seg.seg_x - grid_l).abs() > 0.5;
+        if !right_aligned {
+            // Arabic glyphs are usually narrower than the cells they occupy: pin the visually
+            // outermost cells to the segment's grid edges, so colored backgrounds (selections, TUI
+            // highlights) don't leave unpainted holes at the end of the text.
+            let sized = |e: &Option<(f32, f32)>| e.filter(|(l, r)| r > l);
+            if let Some(i) = (0..extents.len())
+                .filter(|&i| sized(&extents[i]).is_some())
+                .max_by(|&a, &b| extents[a].unwrap().1.total_cmp(&extents[b].unwrap().1))
+            {
+                if let Some((_, r)) = extents[i].as_mut() {
+                    *r = grid_r;
+                }
             }
-        }
-        if let Some(i) = (0..extents.len())
-            .filter(|&i| sized(&extents[i]).is_some())
-            .min_by(|&a, &b| extents[a].unwrap().0.total_cmp(&extents[b].unwrap().0))
-        {
-            if let Some((l, _)) = extents[i].as_mut() {
-                *l = grid_l;
+            if let Some(i) = (0..extents.len())
+                .filter(|&i| sized(&extents[i]).is_some())
+                .min_by(|&a, &b| extents[a].unwrap().0.total_cmp(&extents[b].unwrap().0))
+            {
+                if let Some((l, _)) = extents[i].as_mut() {
+                    *l = grid_l;
+                }
             }
-        }
-        // Glyphs a little wider than their cells (some Arabic letters) must not push a
-        // background past the segment onto the next cell's.
-        for (l, r) in extents.iter_mut().flatten() {
-            *l = l.clamp(grid_l, grid_r);
-            *r = r.clamp(grid_l, grid_r);
+            // Glyphs a little wider than their cells (some Arabic letters) must not push a
+            // background past the segment onto the next cell's.
+            for (l, r) in extents.iter_mut().flatten() {
+                *l = l.clamp(grid_l, grid_r);
+                *r = r.clamp(grid_l, grid_r);
+            }
+        } else {
+            let max_r = line.cells.len() as f32 * cw;
+            for (l, r) in extents.iter_mut().flatten() {
+                *l = l.clamp(0.0, max_r);
+                *r = r.clamp(0.0, max_r);
+            }
         }
         for (i, ext) in extents.into_iter().enumerate() {
             let c = seg.seg_start + i;

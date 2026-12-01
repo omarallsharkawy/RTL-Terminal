@@ -4,10 +4,11 @@ mod snapshot;
 
 pub use osc::MAX_OSC_LEN;
 
-use osc::{OscGuard, OscState, OscStep};
+use osc::{ExtCsi, OscGuard, OscState, OscStep};
 use search::SearchState;
 
 use crate::blocks::anchor::{AbsLine, LineRemap, LineTracker};
+use crate::graphics::{KittyGraphics, VisibleImage};
 use crate::links::find_url_at;
 use crate::shell_integration::{
     clean_command_line, parse_osc, MarkKind, ShellEvent, Signal, MAX_COMMAND_CHARS,
@@ -48,6 +49,8 @@ pub struct CellData {
     pub fg: AnsiColor,
     pub bg: AnsiColor,
     pub flags: CellFlags,
+    /// Optional SGR 58 underline color (`None` = use foreground color).
+    pub underline_color: Option<AnsiColor>,
     /// Inside the mouse selection.
     pub selected: bool,
     /// 0 = no search match, 1 = match, 2 = the focused match.
@@ -64,6 +67,7 @@ impl CellData {
             fg: AnsiColor::Named(NamedColor::Foreground),
             bg: AnsiColor::Named(NamedColor::Background),
             flags: CellFlags::empty(),
+            underline_color: None,
             selected: false,
             search_match: 0,
             link_hover: false,
@@ -226,6 +230,8 @@ pub struct LineData {
     /// Shared with the terminal's previous snapshot while the row is unchanged.
     pub cells: Arc<[CellData]>,
     pub has_rtl: bool,
+    /// True when captured from the terminal's alternate screen buffer (`?1049h`).
+    pub alt_screen: bool,
     /// Key of everything in `cells` (text, colors, flags, selection, search and link
     /// highlights): rows with equal keys draw the same.
     pub hash: u64,
@@ -317,6 +323,19 @@ pub struct Terminal {
     scrollback: usize,
     /// Monotonically incremented whenever terminal grid content or dimensions change.
     content_generation: u64,
+    /// PTY event sink shared with `ForwardListener` for extended protocol replies (`?2027`,
+    /// `?2031`, `?996`, Kitty Graphics ACKs).
+    on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    /// Mode `2027`: Unicode grapheme clustering requested by the running program.
+    grapheme_clustering: bool,
+    /// Mode `2031`: program subscribed to dynamic dark/light theme change notifications.
+    theme_reporting: bool,
+    /// Current Twitty theme polarity (`true` = dark, `false` = light) for Mode `2031` / `?996n`.
+    dark_theme: bool,
+    /// ECMA-48 `CSI 8 l` Explicit BiDi mode (`true` = app orders visually, skip RTL reordering).
+    pub(super) explicit_bidi: bool,
+    /// Kitty Graphics Protocol image cache & scrollback-anchored placements.
+    graphics: KittyGraphics,
 }
 
 /// A palette color the program redefined with OSC 4 (pywal, vim themes), as a direct RGB
@@ -345,8 +364,12 @@ fn term_config(cursor_blink: bool, scrollback: usize) -> Config {
     }
 }
 
-/// Lines of scrollback a terminal keeps.
+/// Default lines of scrollback a terminal keeps.
 pub const SCROLLBACK_LINES: usize = 10_000;
+/// Lower bound for user-configured `scrollback_lines`.
+pub const MIN_SCROLLBACK_LINES: usize = 1_000;
+/// Upper bound for user-configured `scrollback_lines`.
+pub const MAX_SCROLLBACK_LINES: usize = 100_000;
 
 /// Most rows a typed command line is read from (OSC 133 B to C) when no OSC 633 E came.
 const MAX_TYPED_COMMAND_LINES: AbsLine = 64;
@@ -369,7 +392,20 @@ impl Terminal {
     where
         F: Fn(Event) + Send + Sync + 'static,
     {
-        Self::build(cols, rows, SCROLLBACK_LINES, on_event)
+        Self::with_events_and_scrollback(cols, rows, SCROLLBACK_LINES, on_event)
+    }
+
+    /// Like [`Terminal::with_events`], with a custom scrollback history length.
+    pub fn with_events_and_scrollback<F>(
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        on_event: F,
+    ) -> Self
+    where
+        F: Fn(Event) + Send + Sync + 'static,
+    {
+        Self::build(cols, rows, scrollback, on_event)
     }
 
     /// Terminal with `scrollback` lines of history that ignores its events (tests of what happens
@@ -384,8 +420,9 @@ impl Terminal {
     {
         let (cols, rows) = (cols.max(MIN_COLS), rows.max(1));
         let size = TermSize::new(cols, rows);
+        let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(on_event);
         let listener = ForwardListener {
-            on_event: Arc::new(on_event),
+            on_event: Arc::clone(&on_event),
         };
         let term = Term::new(term_config(true, scrollback), &size, listener);
         let parser = Processor::<StdSyncHandler>::new();
@@ -403,6 +440,82 @@ impl Terminal {
             command_start: None,
             scrollback,
             content_generation: 1,
+            on_event,
+            grapheme_clustering: false,
+            theme_reporting: false,
+            dark_theme: true,
+            explicit_bidi: false,
+            graphics: KittyGraphics::default(),
+        }
+    }
+
+    /// Notify the running program when Twitty switches between dark and light themes (`Mode 2031`).
+    pub fn set_dark_theme(&mut self, dark: bool) {
+        let changed = self.dark_theme != dark;
+        self.dark_theme = dark;
+        if changed && self.theme_reporting {
+            self.send_theme_report();
+        }
+    }
+
+    /// Whether the running program requested Mode `2027` grapheme clustering.
+    pub fn grapheme_clustering(&self) -> bool {
+        self.grapheme_clustering
+    }
+
+    /// Whether the running program requested ECMA-48 `CSI 8 l` explicit BiDi mode.
+    pub fn explicit_bidi(&self) -> bool {
+        self.explicit_bidi
+    }
+
+    /// Inline Kitty Graphics placements currently visible inside the viewport.
+    pub fn visible_images(&self) -> Vec<VisibleImage> {
+        if self.graphics.is_empty() {
+            return Vec::new();
+        }
+        let top = if self.is_alt_screen() {
+            0
+        } else {
+            self.lines.top() - AbsLine::from(self.display_offset() as i64)
+        };
+        self.graphics.visible_placements(top, self.rows)
+    }
+
+    fn send_pty_reply(&self, text: String) {
+        (self.on_event)(Event::PtyWrite(text));
+    }
+
+    fn send_theme_report(&self) {
+        let code = if self.dark_theme { 1 } else { 2 };
+        self.send_pty_reply(format!("\x1b[?997;{code}n"));
+    }
+
+    fn handle_ext_csi(&mut self, csi: ExtCsi) {
+        match csi {
+            ExtCsi::GraphemeClustering(on) => {
+                self.grapheme_clustering = on;
+            }
+            ExtCsi::QueryGraphemeClustering => {
+                let status = if self.grapheme_clustering { 1 } else { 2 };
+                self.send_pty_reply(format!("\x1b[?2027;{status}$y"));
+            }
+            ExtCsi::ThemeReporting(on) => {
+                self.theme_reporting = on;
+            }
+            ExtCsi::QueryThemeReporting => {
+                let status = if self.theme_reporting { 1 } else { 2 };
+                self.send_pty_reply(format!("\x1b[?2031;{status}$y"));
+            }
+            ExtCsi::QueryThemeNow => {
+                self.send_theme_report();
+            }
+            ExtCsi::ExplicitBidi(explicit) => {
+                if self.explicit_bidi != explicit {
+                    self.explicit_bidi = explicit;
+                    self.snapshot_rows.borrow_mut().clear();
+                }
+            }
+            ExtCsi::BidiAutodetect(_) => {}
         }
     }
 
@@ -410,35 +523,62 @@ impl Terminal {
         let mut from = 0;
         let mut i = 0;
         while i < bytes.len() {
-            // Outside an OSC only its opener matters: skip to the next `ESC ]`, or to a
-            // trailing ESC whose `]` may come in the next read.
+            // Outside an active sequence, SIMD-jump straight to the next ESC byte (`0x1B`).
             if self.osc_guard.state == OscState::Other {
-                static OSC_START: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
-                    std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"\x1b]"));
-                match OSC_START.find(&bytes[i..]) {
+                match memchr::memchr(0x1B, &bytes[i..]) {
                     Some(at) => i += at,
-                    None if bytes.last() == Some(&0x1B) => i = bytes.len() - 1,
                     None => break,
                 }
             }
             let step = self.osc_guard.step(bytes[i]);
-            if step == OscStep::End {
-                let signal = (!self.osc_guard.payload_cut)
-                    .then(|| parse_osc(&self.osc_guard.payload))
-                    .flatten();
-                if let Some(signal) = signal {
-                    // Parse what came before the terminator first, so the event records
-                    // where the cursor was when the shell sent it.
+            match step {
+                OscStep::End => {
+                    let signal = (!self.osc_guard.payload_cut)
+                        .then(|| parse_osc(&self.osc_guard.payload))
+                        .flatten();
+                    if let Some(signal) = signal {
+                        // Parse what came before the terminator first, so the event records
+                        // where the cursor was when the shell sent it.
+                        self.parser.advance(&mut self.term, &bytes[from..=i]);
+                        from = i + 1;
+                        self.push_shell_event(signal);
+                    }
+                }
+                OscStep::Csi(ext) => {
                     self.parser.advance(&mut self.term, &bytes[from..=i]);
                     from = i + 1;
-                    self.push_shell_event(signal);
+                    self.handle_ext_csi(ext);
                 }
-            } else if step != OscStep::Keep {
-                self.parser.advance(&mut self.term, &bytes[from..i]);
-                if step == OscStep::Spoil {
-                    self.parser.advance(&mut self.term, b"!");
+                OscStep::KittyApcEnd => {
+                    self.parser.advance(&mut self.term, &bytes[from..=i]);
+                    from = i + 1;
+                    if !self.osc_guard.apc_overflow {
+                        let alt = self.is_alt_screen();
+                        self.lines.enable(self.term.grid(), alt);
+                        self.lines.sync(self.term.grid(), alt);
+                        let point = self.term.grid().cursor.point;
+                        let abs_line = if alt {
+                            AbsLine::from(point.line.0)
+                        } else {
+                            self.lines.top() + AbsLine::from(point.line.0)
+                        };
+                        let apc = std::mem::take(&mut self.osc_guard.apc_payload);
+                        if let Some(reply) =
+                            self.graphics.handle_apc(&apc, abs_line, point.column.0)
+                        {
+                            self.send_pty_reply(reply);
+                        }
+                    }
+                    self.osc_guard.apc_overflow = false;
                 }
-                from = i + 1;
+                OscStep::Keep => {}
+                OscStep::Drop | OscStep::Spoil => {
+                    self.parser.advance(&mut self.term, &bytes[from..i]);
+                    if step == OscStep::Spoil {
+                        self.parser.advance(&mut self.term, b"!");
+                    }
+                    from = i + 1;
+                }
             }
             i += 1;
         }
@@ -448,6 +588,10 @@ impl Terminal {
         }
         if self.lines.enabled() {
             self.sync_lines();
+            if !self.graphics.is_empty() {
+                let oldest = self.lines.oldest();
+                self.graphics.prune_older_than(oldest);
+            }
         }
     }
 
@@ -604,6 +748,16 @@ impl Terminal {
             return Some(String::new());
         }
         Some(self.term.bounds_to_string(from, to))
+    }
+
+    /// Plain logical text currently shown on the visible viewport rows.
+    pub fn visible_text(&self) -> String {
+        let from = Point::new(Line(0), Column(0));
+        let to = Point::new(
+            Line(self.rows.saturating_sub(1) as i32),
+            Column(self.cols.saturating_sub(1)),
+        );
+        self.term.bounds_to_string(from, to)
     }
 
     /// Scroll so absolute line `line` is the top row (as far as the scrollback allows).

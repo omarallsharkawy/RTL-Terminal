@@ -246,6 +246,7 @@ impl SettingsPanelState {
                     let next = (!id.is_empty()).then(|| id.to_owned());
                     if config.ai_default_provider != next {
                         config.ai_default_provider = next;
+                        self.ai.sync_from_config(config);
                         outcome.ai_config_changed = true;
                     }
                     outcome.redraw = true;
@@ -306,6 +307,18 @@ impl SettingsPanelState {
                 self.ai.active_field = Some(crate::ui::settings_ai::AiTextField::OllamaUrl);
                 outcome.redraw = true;
             }
+            SettingsHit::AiModelInput => {
+                self.focus = FocusZone::Content;
+                self.ai.clear_key_draft();
+                self.ai.active_field = Some(crate::ui::settings_ai::AiTextField::Model);
+                outcome.redraw = true;
+            }
+            SettingsHit::AiOpenAiBaseUrlInput => {
+                self.focus = FocusZone::Content;
+                self.ai.clear_key_draft();
+                self.ai.active_field = Some(crate::ui::settings_ai::AiTextField::OpenAiBaseUrl);
+                outcome.redraw = true;
+            }
             SettingsHit::AiCostCapInput => {
                 self.focus = FocusZone::Content;
                 self.ai.clear_key_draft();
@@ -336,6 +349,12 @@ impl SettingsPanelState {
                 self.focus = FocusZone::Content;
                 self.ai.history_cleared = true;
                 outcome.clear_agent_history = true;
+                outcome.redraw = true;
+            }
+            SettingsHit::AiTestConnection => {
+                self.focus = FocusZone::Content;
+                self.ai.notice = Some((false, self.language.t("Testing connection…").to_owned()));
+                outcome.test_ai_connection = true;
                 outcome.redraw = true;
             }
             SettingsHit::OpenMemory => {

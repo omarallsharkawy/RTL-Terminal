@@ -22,7 +22,7 @@ impl Default for ProviderModels {
             cli: String::new(),
             anthropic: "claude-sonnet-4-6".into(),
             openai: "gpt-4.1-mini".into(),
-            gemini: "gemini-3.5-flash-lite".into(),
+            gemini: "gemini-2.5-flash".into(),
             ollama: "qwen2.5".into(),
         }
     }
@@ -63,6 +63,9 @@ impl ModelRates {
 pub struct EngineConfig {
     pub provider: ProviderKind,
     pub models: ProviderModels,
+    /// Optional custom base URL for OpenAI-compatible Chat Completions endpoints
+    /// (e.g. OpenRouter, DeepSeek, Groq, vLLM, LiteLLM).
+    pub openai_base_url: Option<String>,
     pub timeout: Duration,
     pub max_steps: u32,
     pub max_consecutive_tool_calls: u32,
@@ -85,6 +88,7 @@ impl Default for EngineConfig {
                 program: "codex".into(),
             },
             models: ProviderModels::default(),
+            openai_base_url: None,
             timeout: Duration::from_secs(60),
             max_steps: 25,
             max_consecutive_tool_calls: 8,

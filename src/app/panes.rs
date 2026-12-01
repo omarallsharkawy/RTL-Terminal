@@ -1,7 +1,7 @@
 //! Tabs and panes as the window sees them: opening, splitting, focusing and closing, and
 //! keeping every pane's grid in step with the window.
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use std::time::Instant;
 
 use super::{App, AppEvent};
@@ -20,6 +20,7 @@ pub(super) fn make_shell_factory<'a>(
     options: SpawnOptions,
 ) -> ShellFactory<'a> {
     let mut shells = ShellFactory::new(proxy, config.cursor_blink)
+        .with_scrollback_lines(config.scrollback_lines)
         .with_shell_integration(config.shell_integration)
         .with_control(socket, config.cmux_compat, config.claude_hooks);
     shells.options = options;

@@ -1,6 +1,6 @@
 //! Key name and modifier encoding for cmux `surface.send_key`.
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::ElementState;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
 

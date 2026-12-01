@@ -1069,19 +1069,23 @@ fn failed_block_has_explain_toolbar_button_while_ok_block_does_not() {
     };
     let pane_rect = Rect::new(0.0, 0.0, 640.0, 300.0);
 
-    // Ok block: 4 buttons, NO ExplainError.
+    // Ok block: 5 buttons (including Bookmark), NO ExplainError.
     let ok_cards = layout_cards(pane_rect, m, 10, &decor, Some(decor[0].id), None, |_| 0.0);
     let ok_tb = ok_cards[0].toolbar.unwrap();
-    assert_eq!(ok_tb.buttons.len(), 4);
+    assert_eq!(ok_tb.buttons.len(), 5);
+    assert!(ok_tb
+        .buttons
+        .iter()
+        .any(|(b, _, enabled)| *b == BlockButton::Bookmark && *enabled));
     assert!(!ok_tb
         .buttons
         .iter()
         .any(|(b, _, _)| *b == BlockButton::ExplainError));
 
-    // Failed block: 5 buttons including ExplainError, hit-testable in both EN and AR.
+    // Failed block: 6 buttons including ExplainError, hit-testable in both EN and AR.
     let fail_cards = layout_cards(pane_rect, m, 10, &decor, Some(decor[1].id), None, |_| 0.0);
     let fail_tb = fail_cards[1].toolbar.unwrap();
-    assert_eq!(fail_tb.buttons.len(), 5);
+    assert_eq!(fail_tb.buttons.len(), 6);
     for lang in [UiLanguage::English, UiLanguage::Arabic] {
         let localized = fail_tb.with_language(lang, fail_cards[1].card);
         let (_, explain_rect, enabled) = localized
@@ -1164,6 +1168,7 @@ fn ai_overlays_and_composer_banner_render_and_clip_terminal_text_in_both_themes_
                 banner: ComposerAiBanner::Ready {
                     explanation: "يعرض الملفات الأكبر من 10 ميجا".into(),
                 },
+                ..ComposerAiView::default()
             },
         };
         let comp_layout =

@@ -67,6 +67,7 @@ fn card_strip_color(style: UiStyle, status: BlockStatus) -> Option<Rgba> {
 fn button_icon(button: BlockButton) -> Icon {
     match button {
         BlockButton::ExplainError => Icon::Explain,
+        BlockButton::Bookmark => Icon::Bookmark,
         BlockButton::CopyCommand => Icon::CopyCommand,
         BlockButton::CopyOutput => Icon::Copy,
         BlockButton::AskAgent => Icon::Agent,
@@ -249,7 +250,9 @@ pub fn draw_cards(
                         ctx.color(style.bg3.mix(style.text, 0.08 * hover)),
                     ));
                 }
-                let color = if enabled {
+                let color = if btn == BlockButton::Bookmark && card.bookmarked {
+                    Rgba::from_rgb8(0xE8, 0xA8, 0x38)
+                } else if enabled {
                     style.text_dim.mix(style.text, hover)
                 } else {
                     style.text_faint

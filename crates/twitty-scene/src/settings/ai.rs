@@ -393,6 +393,127 @@ impl SettingsDrawer<'_, '_> {
             );
         }
 
+        // Model override field (for the active provider / CLI).
+        if in_vp(ai.model_input) {
+            let lbl_r = if self.mirrored() {
+                let lx = ai.model_input.right() + s.px(8.0);
+                Rect::new(
+                    lx,
+                    ai.model_input.y,
+                    (vp.right() - lx).max(0.0),
+                    ai.model_input.h,
+                )
+            } else {
+                Rect::new(
+                    vp.x,
+                    ai.model_input.y,
+                    (ai.model_input.x - s.px(8.0) - vp.x).max(0.0),
+                    ai.model_input.h,
+                )
+            };
+            self.push_label(
+                lbl_r,
+                self.lang().t("Model"),
+                UiSize::Caption,
+                UiWeight::Regular,
+                self.start_align(),
+                s.text,
+                Some(clip),
+            );
+            let active = state.active_field == Some(AiTextField::Model);
+            self.shapes.push(Shape::RoundedRect {
+                rect: ai.model_input,
+                radii: [s.px(RADIUS_6); 4],
+                fill: self.ctx.color(s.bg0),
+                border: Some(Border {
+                    width: s.hairline(),
+                    color: self.ctx.color(if active { s.accent } else { s.border }),
+                }),
+                shadow: None,
+            });
+            let (display, color) = if state.model_draft.trim().is_empty() {
+                (
+                    twitty_ui::ui::settings_ai::active_model_placeholder(cfg),
+                    s.text_faint,
+                )
+            } else {
+                (state.model_draft.as_str(), s.text)
+            };
+            self.push_label(
+                Rect::new(
+                    ai.model_input.x + s.px(8.0),
+                    ai.model_input.y,
+                    (ai.model_input.w - s.px(16.0)).max(0.0),
+                    ai.model_input.h,
+                ),
+                display,
+                UiSize::Caption,
+                UiWeight::Regular,
+                UiAlign::Left,
+                color,
+                Some(clip),
+            );
+        }
+
+        // OpenAI-compatible Base URL field.
+        if in_vp(ai.openai_base_url_input) {
+            let lbl_r = if self.mirrored() {
+                let lx = ai.openai_base_url_input.right() + s.px(8.0);
+                Rect::new(
+                    lx,
+                    ai.openai_base_url_input.y,
+                    (vp.right() - lx).max(0.0),
+                    ai.openai_base_url_input.h,
+                )
+            } else {
+                Rect::new(
+                    vp.x,
+                    ai.openai_base_url_input.y,
+                    (ai.openai_base_url_input.x - s.px(8.0) - vp.x).max(0.0),
+                    ai.openai_base_url_input.h,
+                )
+            };
+            self.push_label(
+                lbl_r,
+                self.lang().t("OpenAI Base URL"),
+                UiSize::Caption,
+                UiWeight::Regular,
+                self.start_align(),
+                s.text,
+                Some(clip),
+            );
+            let active = state.active_field == Some(AiTextField::OpenAiBaseUrl);
+            self.shapes.push(Shape::RoundedRect {
+                rect: ai.openai_base_url_input,
+                radii: [s.px(RADIUS_6); 4],
+                fill: self.ctx.color(s.bg0),
+                border: Some(Border {
+                    width: s.hairline(),
+                    color: self.ctx.color(if active { s.accent } else { s.border }),
+                }),
+                shadow: None,
+            });
+            let (display, color) = if state.openai_base_url_draft.trim().is_empty() {
+                ("https://api.openai.com/v1", s.text_faint)
+            } else {
+                (state.openai_base_url_draft.as_str(), s.text)
+            };
+            self.push_label(
+                Rect::new(
+                    ai.openai_base_url_input.x + s.px(8.0),
+                    ai.openai_base_url_input.y,
+                    (ai.openai_base_url_input.w - s.px(16.0)).max(0.0),
+                    ai.openai_base_url_input.h,
+                ),
+                display,
+                UiSize::Caption,
+                UiWeight::Regular,
+                UiAlign::Left,
+                color,
+                Some(clip),
+            );
+        }
+
         // Monthly cost cap field.
         if in_vp(ai.cost_cap_input) {
             let lbl_r = if self.mirrored() {
@@ -642,6 +763,34 @@ impl SettingsDrawer<'_, '_> {
                 UiWeight::Regular,
                 UiAlign::Center,
                 if state.history_cleared { s.ok } else { s.text },
+                Some(clip),
+            );
+        }
+
+        // Test connection button.
+        if in_vp(ai.test_connection_button) {
+            let hovered = self.view.state.hover == Some(SettingsHit::AiTestConnection);
+            self.shapes.push(Shape::RoundedRect {
+                rect: ai.test_connection_button,
+                radii: [s.px(RADIUS_6); 4],
+                fill: self.ctx.color(if hovered {
+                    s.bg2.mix(s.accent, 0.22)
+                } else {
+                    s.bg2
+                }),
+                border: Some(Border {
+                    width: s.hairline(),
+                    color: self.ctx.color(if hovered { s.accent } else { s.border }),
+                }),
+                shadow: None,
+            });
+            self.push_label(
+                ai.test_connection_button,
+                self.lang().t("Test connection"),
+                UiSize::Caption,
+                UiWeight::Semibold,
+                UiAlign::Center,
+                if hovered { s.accent } else { s.text },
                 Some(clip),
             );
         }

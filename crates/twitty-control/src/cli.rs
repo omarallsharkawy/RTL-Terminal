@@ -38,6 +38,8 @@ pub enum CliAction {
         event: String,
         pane: Option<u64>,
     },
+    /// Run a standard local MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
+    Mcp,
 }
 
 /// Usage help printed by `twitty --help`.
@@ -54,6 +56,7 @@ pub fn help_text() -> &'static str {
         "    twitty list                             List tabs and panes\n",
         "    twitty read [--pane N] [--lines N]      Read recent lines from a pane\n",
         "    twitty claude-hook <event> [--pane N]   Handle a Claude Code hook (JSON on stdin)\n",
+        "    twitty mcp                              Run local MCP stdio server for AI coding agents\n",
         "    twitty ssh <destination> [--name NAME]  Open a persistent SSH tab\n",
         "    twitty --help | -h                      Show this help\n",
         "    twitty --version | -V                   Show version\n",
@@ -87,6 +90,18 @@ pub fn parse_args(args: &[String], env_pane: Option<&str>) -> Result<CliAction, 
         "list" => parse_list(rest),
         "read" => parse_read(rest, default_pane),
         "claude-hook" => parse_claude_hook(rest, default_pane),
+        "mcp" => {
+            if rest
+                .first()
+                .is_some_and(|a| matches!(a.as_str(), "-h" | "--help"))
+            {
+                Ok(CliAction::Help)
+            } else if rest.is_empty() {
+                Ok(CliAction::Mcp)
+            } else {
+                Err("usage: twitty mcp".into())
+            }
+        }
         "ssh" => parse_ssh(rest),
         other => Err(format!("unknown argument {other:?} (try `twitty --help`)")),
     }
@@ -470,7 +485,8 @@ pub fn build_params(action: &CliAction) -> Option<(&str, Value)> {
         | CliAction::Help
         | CliAction::Version
         | CliAction::List
-        | CliAction::ClaudeHook { .. } => None,
+        | CliAction::ClaudeHook { .. }
+        | CliAction::Mcp => None,
     }
 }
 
@@ -491,6 +507,9 @@ pub fn run_cli(action: CliAction) -> i32 {
         }
         CliAction::ClaudeHook { event, pane } => {
             return crate::claude_hook::run_cli_hook(&event, pane);
+        }
+        CliAction::Mcp => {
+            return crate::mcp::run_mcp_stdio();
         }
         _ => {}
     }
@@ -594,9 +613,11 @@ pub fn run_cli(action: CliAction) -> i32 {
                 }
             }
         }
-        CliAction::RunGui | CliAction::Help | CliAction::Version | CliAction::ClaudeHook { .. } => {
-            0
-        }
+        CliAction::RunGui
+        | CliAction::Help
+        | CliAction::Version
+        | CliAction::ClaudeHook { .. }
+        | CliAction::Mcp => 0,
     }
 }
 

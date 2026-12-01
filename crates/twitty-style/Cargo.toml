@@ -10,7 +10,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-alacritty_terminal.workspace = true
 cosmic_text.workspace = true
 twitty-core.workspace = true
 unicode-segmentation.workspace = true

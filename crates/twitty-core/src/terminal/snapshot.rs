@@ -93,6 +93,7 @@ impl Terminal {
         let mut previous = self.snapshot_rows.borrow_mut();
         let mut current = HashMap::with_capacity(self.rows);
         let mut lines = Vec::with_capacity(self.rows);
+        let alt_screen = self.is_alt_screen();
         for row in 0..self.rows {
             let grid_line = Line(row as i32 - display_offset as i32);
             let cells = &grid[grid_line];
@@ -105,10 +106,25 @@ impl Terminal {
                     .filter(|(r, _)| *r == row)
                     .map(|(_, cols)| cols.clone()),
             };
-            let key = row_key(cells, self.cols, palette_key, &overlay);
+            let key = row_key(
+                cells,
+                self.cols,
+                palette_key,
+                self.explicit_bidi,
+                alt_screen,
+                &overlay,
+            );
             let line = match previous.remove(&key).or_else(|| current.get(&key).cloned()) {
                 Some(line) => line,
-                None => build_line(cells, self.cols, colors, &overlay, key),
+                None => build_line(
+                    cells,
+                    self.cols,
+                    colors,
+                    self.explicit_bidi,
+                    alt_screen,
+                    &overlay,
+                    key,
+                ),
             };
             current.insert(key, line.clone());
             lines.push(line);
@@ -220,13 +236,25 @@ fn palette_key(colors: &Colors) -> u64 {
 }
 
 /// Key of everything a row's `LineData` is built from, read straight from the grid.
-fn row_key(cells: &Row<Cell>, cols: usize, palette: u64, overlay: &RowOverlay) -> u64 {
+fn row_key(
+    cells: &Row<Cell>,
+    cols: usize,
+    palette: u64,
+    explicit_bidi: bool,
+    alt_screen: bool,
+    overlay: &RowOverlay,
+) -> u64 {
     let mut hasher = KeyHasher::new();
     hasher.write(palette);
-    hasher.write(cols as u64);
+    hasher.write((cols as u64) | (u64::from(explicit_bidi) << 63) | (u64::from(alt_screen) << 62));
     for cell in &cells[..Column(cols)] {
         hasher.write(cell.c as u64 | (cell.flags.bits() as u64) << 32);
         hasher.write(color_bits(cell.fg) << 28 | color_bits(cell.bg));
+        if cell.flags.intersects(CellFlags::ALL_UNDERLINES) {
+            if let Some(ul) = cell.underline_color() {
+                hasher.write(color_bits(ul) | (1 << 60));
+            }
+        }
         let marks = drawn_marks(cell);
         if !marks.is_empty() {
             hasher.write(u64::MAX - marks.len() as u64);
@@ -262,18 +290,26 @@ fn build_line(
     cells: &Row<Cell>,
     cols: usize,
     colors: &Colors,
+    explicit_bidi: bool,
+    alt_screen: bool,
     overlay: &RowOverlay,
     hash: u64,
 ) -> LineData {
     let mut has_rtl = false;
+    let mut has_non_ascii = false;
     let mut out: Vec<CellData> = cells[..Column(cols)]
         .iter()
         .enumerate()
         .map(|(col, cell)| {
             let c = cell.c;
-            let class = bidi_class(c);
-            if class == BidiClass::R || class == BidiClass::AL {
-                has_rtl = true;
+            if !c.is_ascii() {
+                has_non_ascii = true;
+            }
+            if !explicit_bidi {
+                let class = bidi_class(c);
+                if class == BidiClass::R || class == BidiClass::AL {
+                    has_rtl = true;
+                }
             }
             CellData {
                 c,
@@ -281,6 +317,7 @@ fn build_line(
                 fg: program_color(cell.fg, colors),
                 bg: program_color(cell.bg, colors),
                 flags: cell.flags,
+                underline_color: cell.underline_color().map(|u| program_color(u, colors)),
                 selected: overlay
                     .selected
                     .is_some_and(|(from, to)| from <= col && col <= to),
@@ -289,6 +326,9 @@ fn build_line(
             }
         })
         .collect();
+    if has_non_ascii {
+        coalesce_emoji_graphemes(&mut out);
+    }
     for &(from, to, level) in overlay.search {
         if from <= to && to < out.len() {
             for cell in &mut out[from..=to] {
@@ -299,6 +339,85 @@ fn build_line(
     LineData {
         cells: out.into(),
         has_rtl,
+        alt_screen,
         hash,
+    }
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+fn is_skin_tone_modifier(c: char) -> bool {
+    matches!(c, '\u{1F3FB}'..='\u{1F3FF}')
+}
+
+/// Fold multi-cell emoji grapheme clusters (`alacritty_terminal` splits ZWJ sequences like 🧑‍💻 /
+/// 👨‍👩‍👧‍👦, Fitzpatrick skin tones like 👍🏽, and Regional Indicator flags like 🇪🇬 across cells)
+/// back into a single lead cell so `cosmic-text` + HarfBuzz shapes them as one crisp emoji glyph.
+fn coalesce_emoji_graphemes(cells: &mut [CellData]) {
+    let len = cells.len();
+    let mut i = 0;
+    while i < len {
+        if cells[i].is_spacer() || cells[i].c.is_ascii() {
+            i += 1;
+            continue;
+        }
+        // Advance to the next non-spacer cell after `i`.
+        let mut next = i + 1;
+        while next < len && cells[next].is_spacer() {
+            next += 1;
+        }
+        if next >= len {
+            break;
+        }
+        // 1. Regional Indicator pair (flag emoji, e.g. 🇪 + 🇬 -> 🇪🇬).
+        if is_regional_indicator(cells[i].c)
+            && cells[i].zerowidth.is_empty()
+            && is_regional_indicator(cells[next].c)
+        {
+            let second = cells[next].c;
+            let extra = std::mem::take(&mut cells[next].zerowidth);
+            if cells[i].zerowidth.len() < super::MAX_DRAWN_MARKS {
+                cells[i].zerowidth.push(second);
+            }
+            for ch in extra {
+                if cells[i].zerowidth.len() < super::MAX_DRAWN_MARKS {
+                    cells[i].zerowidth.push(ch);
+                }
+            }
+            cells[i].flags.insert(CellFlags::WIDE_CHAR);
+            cells[next].c = ' ';
+            cells[next].flags = CellFlags::WIDE_CHAR_SPACER;
+            i = next + 1;
+            continue;
+        }
+        // 2. ZWJ chains (🧑 + ZWJ + 💻, 👨‍👩‍👧‍👦) and Fitzpatrick skin-tone modifiers (👍 + 🏽).
+        let mut cursor = next;
+        while cursor < len {
+            let ends_with_zwj = cells[i].zerowidth.last() == Some(&'\u{200D}');
+            let next_is_skin = is_skin_tone_modifier(cells[cursor].c);
+            let next_is_zwj_join = ends_with_zwj && !cells[cursor].is_blank();
+            if !next_is_skin && !next_is_zwj_join {
+                break;
+            }
+            let ch = cells[cursor].c;
+            let extra = std::mem::take(&mut cells[cursor].zerowidth);
+            if cells[i].zerowidth.len() < super::MAX_DRAWN_MARKS {
+                cells[i].zerowidth.push(ch);
+            }
+            for z in extra {
+                if cells[i].zerowidth.len() < super::MAX_DRAWN_MARKS {
+                    cells[i].zerowidth.push(z);
+                }
+            }
+            cells[cursor].c = ' ';
+            cells[cursor].flags = CellFlags::WIDE_CHAR_SPACER;
+            cursor += 1;
+            while cursor < len && cells[cursor].is_spacer() {
+                cursor += 1;
+            }
+        }
+        i = cursor;
     }
 }

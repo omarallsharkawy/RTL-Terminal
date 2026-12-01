@@ -236,4 +236,50 @@ impl ControlHost for App {
         self.run_workflow(target, &workflow)?;
         Ok((json!({ "command": name, "pane": target.0 }), false))
     }
+
+    fn memory_search(
+        &self,
+        query: &str,
+        cwd: Option<&std::path::Path>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let dir = cwd
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.focused_id().and_then(|id| App::pane_cwd(self, id)))
+            .ok_or_else(|| "no project directory available".to_owned())?;
+        let root = twitty_store::resolve_project_root(&dir);
+        let root_str = root.to_string_lossy().into_owned();
+        let store = twitty_store::Store::open_default().map_err(|e| e.to_string())?;
+        let rows = store
+            .search_approved_memory(&root_str, query, None, limit.clamp(1, 20))
+            .map_err(|e| e.to_string())?;
+        let entries: Vec<Value> = rows
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "kind": e.kind.as_str(),
+                    "text": twitty_core::redact::redact(&e.text).into_owned(),
+                    "project_root": e.project_root,
+                })
+            })
+            .collect();
+        Ok(json!({ "project_root": root_str, "entries": entries }))
+    }
+
+    fn memory_remember(
+        &mut self,
+        project_root: Option<&std::path::Path>,
+        text: &str,
+    ) -> Result<Value, String> {
+        let dir = project_root
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.focused_id().and_then(|id| App::pane_cwd(self, id)));
+        let cleaned = twitty_core::shell_integration::clean_text(text.trim(), 1000);
+        if cleaned.is_empty() {
+            return Err("memory text must not be empty".into());
+        }
+        let saved = self.remember_fact(dir.as_deref(), &cleaned);
+        Ok(json!({ "saved": saved }))
+    }
 }

@@ -39,6 +39,7 @@ fn wire_fixtures_stream_usage_and_native_calls_round_trip() {
         let request = ProviderRequest {
             kind: kind.clone(),
             model: "test-model".into(),
+            openai_base_url: None,
             system: "System rules".into(),
             messages: vec![
                 Message::User("Look".into()),

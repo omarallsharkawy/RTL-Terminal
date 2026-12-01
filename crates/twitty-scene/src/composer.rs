@@ -9,9 +9,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use alacritty_terminal::term::cell::Flags as CellFlags;
-use alacritty_terminal::vte::ansi::Color as AnsiColor;
 use glyphon::TextBounds;
+use twitty_core::vt::{AnsiColor, CellFlags};
 use unicode_bidi::{bidi_class, BidiClass};
 use unicode_width::UnicodeWidthChar;
 
@@ -73,6 +72,10 @@ pub enum ComposerAiBanner {
 pub struct ComposerAiView {
     pub enabled: bool,
     pub banner: ComposerAiBanner,
+    /// Optional clickable provider/model badge shown in the composer header (e.g. `opencode`).
+    pub provider_label: Option<String>,
+    /// Optional clickable Enter-mode badge shown in the composer header (`Shell`, `AI command`, `Ask agent`).
+    pub mode_label: Option<String>,
 }
 
 impl ComposerAiView {
@@ -120,6 +123,8 @@ pub enum ComposerHit {
     Outside,
     Card,
     Input,
+    ModeButton,
+    ModelButton,
     GenerateButton,
     Popup,
     PopupItem(usize),
@@ -130,6 +135,8 @@ pub enum ComposerHit {
 pub struct ComposerLayout {
     pub card: Rect,
     pub header: Rect,
+    pub mode_button: Option<Rect>,
+    pub model_button: Option<Rect>,
     pub generate_button: Option<Rect>,
     pub input: Rect,
     /// Optional status banner below `input` during/after AI command generation.
@@ -224,6 +231,35 @@ impl ComposerLayout {
         has_banner: bool,
         has_lint: bool,
     ) -> Self {
+        Self::with_ai_controls(
+            pane_rect,
+            metrics,
+            scale,
+            line_count,
+            caret_line,
+            popup_items,
+            ai_enabled,
+            has_banner,
+            has_lint,
+            false,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_ai_controls(
+        pane_rect: Rect,
+        metrics: CellMetrics,
+        scale: f32,
+        line_count: usize,
+        caret_line: usize,
+        popup_items: usize,
+        ai_enabled: bool,
+        has_banner: bool,
+        has_lint: bool,
+        show_model_button: bool,
+        show_mode_button: bool,
+    ) -> Self {
         let margin = (SPACE_8 * scale)
             .min(pane_rect.w / 8.0)
             .min(pane_rect.h / 8.0);
@@ -287,13 +323,37 @@ impl ComposerLayout {
         let header = Rect::new(card.x + pad_x, card.y + pad_y, inner_w, header_h);
         let generate_button = if ai_enabled && show_header && header.w >= (110.0 * scale) {
             let btn_w = if header.w >= (320.0 * scale) {
-                (118.0 * scale).round()
+                (108.0 * scale).round()
             } else {
                 (76.0 * scale).round()
             }
-            .min(header.w * 0.45);
+            .min(header.w * 0.40);
             let btn_h = header.h;
             Some(Rect::new(header.right() - btn_w, header.y, btn_w, btn_h))
+        } else {
+            None
+        };
+        let mut right_edge =
+            generate_button.map_or(header.right(), |r| r.x - (6.0 * scale).round());
+        let model_button = if ai_enabled
+            && show_header
+            && show_model_button
+            && right_edge - header.x >= (220.0 * scale)
+        {
+            let w = (138.0 * scale).round().min((header.w * 0.28).round());
+            let r = Rect::new(right_edge - w, header.y, w, header.h);
+            right_edge = r.x - (6.0 * scale).round();
+            Some(r)
+        } else {
+            None
+        };
+        let mode_button = if ai_enabled
+            && show_header
+            && show_mode_button
+            && right_edge - header.x >= (160.0 * scale)
+        {
+            let w = (92.0 * scale).round().min((header.w * 0.20).round());
+            Some(Rect::new(right_edge - w, header.y, w, header.h))
         } else {
             None
         };
@@ -360,6 +420,8 @@ impl ComposerLayout {
         Self {
             card,
             header,
+            mode_button,
+            model_button,
             generate_button,
             input,
             banner,
@@ -400,6 +462,10 @@ impl ComposerLayout {
         }
         if self.generate_button.is_some_and(|b| b.contains(x, y)) {
             ComposerHit::GenerateButton
+        } else if self.model_button.is_some_and(|b| b.contains(x, y)) {
+            ComposerHit::ModelButton
+        } else if self.mode_button.is_some_and(|b| b.contains(x, y)) {
+            ComposerHit::ModeButton
         } else if self.input.contains(x, y) {
             ComposerHit::Input
         } else if self.card.contains(x, y) {
@@ -635,11 +701,14 @@ pub fn shape_composer_line_highlighted(
     let line_data = LineData {
         cells: cells.into(),
         has_rtl,
+        alt_screen: false,
         hash: hasher.finish(),
     };
 
     let row_cursor = caret_cell.map(|col| RowCursor { col, block: false });
-    let segments = ctx.shaper().build_row(&line_data, row_cursor);
+    let segments = ctx
+        .shaper()
+        .build_row_with_options(&line_data, row_cursor, false, false);
     let row = CachedRow::new(
         line_data.hash,
         &line_data,
@@ -741,7 +810,7 @@ pub fn build<'a>(
     let mut font = font.into();
     let popup_count = view.popup.as_ref().map_or(0, |p| p.items.len());
     let has_lint = !view.lints.is_empty();
-    let layout = ComposerLayout::with_ai_and_lint(
+    let layout = ComposerLayout::with_ai_controls(
         view.pane_rect,
         ctx.metrics,
         style.scale,
@@ -751,6 +820,8 @@ pub fn build<'a>(
         view.ai.enabled,
         view.ai.has_banner(),
         has_lint,
+        view.ai.provider_label.is_some(),
+        view.ai.mode_label.is_some(),
     );
     let mut scene = ComposerScene {
         shapes: Vec::new(),
@@ -849,7 +920,11 @@ pub fn build<'a>(
                     bi_side,
                 );
                 Icon::Agent.draw(bi_rect, ctx.color(style.accent), &mut scene.shapes);
-                let label_text = view.language.t("Generate");
+                let label_text = if matches!(view.ai.banner, ComposerAiBanner::Loading { .. }) {
+                    view.language.t("Stop")
+                } else {
+                    view.language.t("Generate")
+                };
                 let label_x = bi_rect.right() + style.px(4.0);
                 let label_rect = Rect::new(
                     label_x,
@@ -875,6 +950,70 @@ pub fn build<'a>(
             }
             None => layout.header.right(),
         };
+        let mut header_right = header_right;
+        if let (Some(pill), Some(label)) = (layout.model_button, view.ai.provider_label.as_deref())
+        {
+            scene.shapes.push(Shape::RoundedRect {
+                rect: pill,
+                radii: [style.px(RADIUS_6); 4],
+                fill: ctx.color(style.bg2),
+                border: Some(Border {
+                    width: style.hairline(),
+                    color: ctx.color(style.border),
+                }),
+                shadow: None,
+            });
+            let txt = format!("{label} ▾");
+            let inner = Rect::new(
+                pill.x + style.px(6.0),
+                pill.y,
+                (pill.w - style.px(12.0)).max(0.0),
+                pill.h,
+            );
+            let buf = font.fit(
+                ctx.font_system,
+                UiSize::Small,
+                UiWeight::Semibold,
+                style.scale,
+                &txt,
+                inner.w,
+            );
+            scene
+                .labels
+                .push(UiLabel::new(buf, inner, UiAlign::Center, style.accent));
+            header_right = pill.x - style.px(SPACE_8);
+        }
+        if let (Some(pill), Some(mode_txt)) = (layout.mode_button, view.ai.mode_label.as_deref()) {
+            scene.shapes.push(Shape::RoundedRect {
+                rect: pill,
+                radii: [style.px(RADIUS_6); 4],
+                fill: ctx.color(style.bg2),
+                border: Some(Border {
+                    width: style.hairline(),
+                    color: ctx.color(style.border),
+                }),
+                shadow: None,
+            });
+            let txt = format!("{mode_txt} ▾");
+            let inner = Rect::new(
+                pill.x + style.px(6.0),
+                pill.y,
+                (pill.w - style.px(12.0)).max(0.0),
+                pill.h,
+            );
+            let buf = font.fit(
+                ctx.font_system,
+                UiSize::Small,
+                UiWeight::Regular,
+                style.scale,
+                &txt,
+                inner.w,
+            );
+            scene
+                .labels
+                .push(UiLabel::new(buf, inner, UiAlign::Center, style.text));
+            header_right = pill.x - style.px(SPACE_8);
+        }
 
         let title_text = view.language.t("Compose command");
         let full_title = view.context.as_deref().unwrap_or(title_text);
@@ -1025,13 +1164,37 @@ pub fn build<'a>(
             line_ghost,
         );
 
-        // Horizontal scroll so the caret always stays visible inside `layout.input`.
+        // Horizontal scroll so the caret always stays visible inside `layout.input`, and
+        // right-align Arabic-first lines (e.g. Arabic AI prompts) inside the composer box.
+        let line_rtl = line_text
+            .trim_start_matches('#')
+            .chars()
+            .find_map(|c| match bidi_class(c) {
+                BidiClass::R | BidiClass::AL => Some(true),
+                BidiClass::L => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let row_width = shaped
+            .row
+            .segments
+            .iter()
+            .flat_map(|seg| {
+                seg.buffer
+                    .layout_runs()
+                    .flat_map(move |run| run.glyphs.iter().map(move |g| seg.seg_x + g.x + g.w))
+            })
+            .fold(0.0_f32, f32::max);
         let scroll_x = if is_caret_line && shaped.caret_x > layout.input.w - caret_w {
             (shaped.caret_x - (layout.input.w - caret_w - ctx.metrics.char_width)).max(0.0)
         } else {
             0.0
         };
-        let origin_x = layout.input.x - scroll_x;
+        let origin_x = if line_rtl && scroll_x == 0.0 && row_width < layout.input.w - caret_w {
+            (layout.input.right() - caret_w - row_width).max(layout.input.x)
+        } else {
+            layout.input.x - scroll_x
+        };
 
         // Selection highlight spans for this line.
         if let Some(((sl, sb), (el, eb))) = view.selection {
@@ -1301,10 +1464,11 @@ pub fn build<'a>(
                     review_hint,
                 );
                 let hint_w = label_width(&hint_buf).ceil() + style.px(8.0);
+                let hint_gap = style.px(12.0);
                 let text_x = icon_rect.right() + style.px(6.0);
                 let total_w = (banner_rect.right() - text_x - pad).max(0.0);
-                let (exp_w, show_hint) = if total_w > hint_w + style.px(80.0) {
-                    (total_w - hint_w, true)
+                let (exp_w, show_hint) = if total_w > hint_w + hint_gap + style.px(80.0) {
+                    (total_w - hint_w - hint_gap, true)
                 } else {
                     (total_w, false)
                 };

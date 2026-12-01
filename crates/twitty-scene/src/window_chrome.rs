@@ -36,6 +36,9 @@ pub struct ChromeView<'a> {
     pub diff: Option<DiffStat>,
     pub unread: usize,
     pub sidebar_visible: bool,
+    pub agent_open: bool,
+    pub composer_open: bool,
+    pub active_cli: Option<&'a str>,
     pub hover: Option<ChromeAction>,
     pub hover_tab: Option<usize>,
     pub language: UiLanguage,
@@ -92,13 +95,38 @@ impl Chrome<'_, '_> {
         let s = self.style;
         self.panel(top.area, 0.0, s.bg1);
         self.rule(top.area, s.border);
+        // Use the Antigravity-style sidebar panel icon on desktop widths (keeping compact
+        // narrow-bar fixtures stable when quick actions are hidden).
+        let sidebar_icon = if top.settings.is_some() {
+            Icon::SidebarPanel
+        } else {
+            Icon::Menu
+        };
         self.button(
             top.sidebar,
-            Icon::Menu,
+            sidebar_icon,
             self.hover(view.hover, ChromeAction::Sidebar),
             view.sidebar_visible,
             false,
         );
+        if let Some(rect) = top.ssh {
+            self.button(
+                rect,
+                Icon::Terminal,
+                self.hover(view.hover, ChromeAction::NewSsh),
+                false,
+                false,
+            );
+        }
+        if let Some(rect) = top.composer {
+            self.button(
+                rect,
+                Icon::Composer,
+                self.hover(view.hover, ChromeAction::Composer),
+                view.composer_open,
+                false,
+            );
+        }
         self.panel(
             top.search,
             RADIUS_6,
@@ -174,6 +202,64 @@ impl Chrome<'_, '_> {
                     s.text,
                 );
             }
+        }
+        if let Some(rect) = top.agent {
+            let hot = self.hover(view.hover, ChromeAction::Agent);
+            if let Some(cli) = view.active_cli.map(str::trim).filter(|s| !s.is_empty()) {
+                let tint = if view.agent_open {
+                    0.24 + 0.08 * hot
+                } else {
+                    0.09 + 0.11 * hot
+                };
+                let fill = s.bg2.mix(s.accent, tint);
+                let mut border_color = s.accent;
+                border_color.a *= if view.agent_open {
+                    0.50
+                } else {
+                    0.20 + 0.25 * hot
+                };
+                self.shapes.push(Shape::RoundedRect {
+                    rect,
+                    radii: [s.px(RADIUS_6); 4],
+                    fill: self.ctx.color(fill),
+                    border: Some(Border {
+                        width: s.hairline(),
+                        color: self.ctx.color(border_color),
+                    }),
+                    shadow: None,
+                });
+                let icon = self.leading_icon(rect);
+                let icon_ink = if view.agent_open || hot > 0.0 {
+                    s.accent
+                } else {
+                    s.accent.mix(s.text, 0.25)
+                };
+                Icon::Agent.draw(
+                    view.language.mirror(icon, rect),
+                    self.ctx.color(icon_ink),
+                    self.shapes,
+                );
+                let content = view.language.mirror(self.after_icon(rect, icon), rect);
+                self.label(
+                    content,
+                    cli,
+                    UiSize::Small,
+                    UiWeight::Semibold,
+                    UiAlign::Start,
+                    s.text,
+                );
+            } else {
+                self.button(rect, Icon::Agent, hot, view.agent_open, false);
+            }
+        }
+        if let Some(rect) = top.settings {
+            self.button(
+                rect,
+                Icon::Settings,
+                self.hover(view.hover, ChromeAction::Settings),
+                false,
+                false,
+            );
         }
         let rect = top.notifications;
         let hot = self.hover(view.hover, ChromeAction::Notifications);

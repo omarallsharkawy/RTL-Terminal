@@ -18,14 +18,36 @@ pub fn secret_account(kind: &ProviderKind) -> Option<&'static str> {
     }
 }
 
-fn endpoint(kind: &ProviderKind, model: &str) -> Result<Uri, ProviderError> {
-    let wire = api::wire_for(kind)?;
-    let url = wire.endpoint(model)?;
+fn endpoint(
+    kind: &ProviderKind,
+    model: &str,
+    openai_base_url: Option<&str>,
+) -> Result<Uri, ProviderError> {
+    let url = match (
+        kind,
+        openai_base_url.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (ProviderKind::OpenAi, Some(base)) => {
+            let trimmed = base.trim_end_matches('/');
+            if trimmed.ends_with("/chat/completions") {
+                trimmed.to_owned()
+            } else {
+                format!("{trimmed}/chat/completions")
+            }
+        }
+        _ => {
+            let wire = api::wire_for(kind)?;
+            wire.endpoint(model)?
+        }
+    };
     let uri: Uri = url.parse().map_err(|_| ProviderError::Configuration)?;
     if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.host().is_none() {
         return Err(ProviderError::Configuration);
     }
-    if matches!(kind, ProviderKind::Ollama { .. }) && !is_allowed_ollama_uri(&uri) {
+    if (matches!(kind, ProviderKind::Ollama { .. })
+        || (matches!(kind, ProviderKind::OpenAi) && openai_base_url.is_some()))
+        && !is_allowed_ollama_uri(&uri)
+    {
         return Err(ProviderError::Configuration);
     }
     Ok(uri)
@@ -66,7 +88,11 @@ fn wire_request(
     secret: Option<&SecretValue>,
 ) -> Result<Request<String>, ProviderError> {
     let wire = api::wire_for(&request.kind)?;
-    let uri = endpoint(&request.kind, &request.model)?;
+    let uri = endpoint(
+        &request.kind,
+        &request.model,
+        request.openai_base_url.as_deref(),
+    )?;
     let credential = secret.map(SecretValue::expose);
     if credential.is_some_and(|key| key.is_empty() || uri.to_string().contains(key)) {
         return Err(ProviderError::Configuration);
@@ -112,7 +138,6 @@ pub(super) fn complete(
         .transpose()?;
     let wire = wire_request(request, secret.as_ref())?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
         .max_redirects(0)
         .timeout_global(Some(request.timeout))
         .build()
@@ -126,14 +151,16 @@ pub(super) fn complete(
     let response = agent.run(wire).map_err(|error| {
         if cancel.is_cancelled() {
             ProviderError::Cancelled
-        } else if matches!(error, ureq::Error::Timeout(_)) {
-            ProviderError::Timeout
         } else {
-            ProviderError::Unavailable
+            match error {
+                ureq::Error::Timeout(_) => ProviderError::Timeout,
+                ureq::Error::StatusCode(code) => map_http_status(code),
+                _ => ProviderError::Unavailable,
+            }
         }
     })?;
     if !response.status().is_success() {
-        return Err(ProviderError::Unavailable);
+        return Err(map_http_status(response.status().as_u16()));
     }
     let credential = secret.as_ref().map(SecretValue::expose);
     api::stream(
@@ -143,6 +170,106 @@ pub(super) fn complete(
         credential,
         preview,
     )
+}
+
+/// Zero-token HTTP reachability / credential check used by Settings → AI "Test connection".
+pub(super) fn test_connection(
+    config: &crate::engine::EngineConfig,
+    secrets: &dyn SecretStore,
+) -> Result<String, String> {
+    let info = config.provider_info();
+    let secret = secret_account(&info.kind)
+        .map(|account| {
+            secrets
+                .get(account)
+                .ok()
+                .flatten()
+                .filter(|secret| !secret.is_empty())
+                .ok_or_else(|| "API key not set in system keyring.".to_owned())
+        })
+        .transpose()?;
+    let url = match &info.kind {
+        ProviderKind::Ollama { base_url } => {
+            format!("{}/api/tags", base_url.trim_end_matches('/'))
+        }
+        ProviderKind::OpenAi => {
+            let base = config
+                .openai_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://api.openai.com/v1")
+                .trim_end_matches('/');
+            let root = base.strip_suffix("/chat/completions").unwrap_or(base);
+            format!("{root}/models")
+        }
+        ProviderKind::Anthropic => "https://api.anthropic.com/v1/models".to_owned(),
+        ProviderKind::Gemini => {
+            "https://generativelanguage.googleapis.com/v1beta/models".to_owned()
+        }
+        ProviderKind::Cli { .. } => return Err("Not an HTTP provider.".to_owned()),
+    };
+    let uri: Uri = url
+        .parse()
+        .map_err(|_| "Invalid provider URL.".to_owned())?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.host().is_none()
+        || !is_allowed_ollama_uri(&uri)
+    {
+        return Err("Provider URL must use HTTPS (or localhost/loopback HTTP).".to_owned());
+    }
+    let mut http_req = Request::get(uri)
+        .header(header::ACCEPT, "application/json")
+        .body(())
+        .map_err(|_| "Could not build test request.".to_owned())?;
+    if let Some(secret) = secret.as_ref() {
+        let wire = api::wire_for(&info.kind).map_err(|e| e.message().to_owned())?;
+        for (name, raw_value) in wire
+            .auth_headers(secret.expose())
+            .map_err(|e| e.message().to_owned())?
+        {
+            let mut value = HeaderValue::from_str(&raw_value)
+                .map_err(|_| "Invalid API key header.".to_owned())?;
+            value.set_sensitive(true);
+            http_req.headers_mut().insert(name, value);
+        }
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(std::time::Duration::from_secs(8)))
+        .build()
+        .into();
+    let resp = match agent.run(http_req) {
+        Ok(resp) => resp,
+        Err(ureq::Error::StatusCode(code)) => {
+            return Err(format!("{} returned HTTP {code}.", info.display));
+        }
+        Err(_) => {
+            return Err(format!(
+                "Could not reach {} ({}).",
+                info.display, info.model
+            ));
+        }
+    };
+    if resp.status().is_success() {
+        Ok(format!("Connected: {} ({})", info.display, info.model))
+    } else {
+        Err(format!(
+            "{} returned HTTP {}.",
+            info.display,
+            resp.status().as_u16()
+        ))
+    }
+}
+
+fn map_http_status(code: u16) -> ProviderError {
+    match code {
+        401 | 403 => ProviderError::Credential,
+        404 => ProviderError::NotFound,
+        429 => ProviderError::RateLimited,
+        500..=599 => ProviderError::ServerError,
+        _ => ProviderError::Unavailable,
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +294,7 @@ mod tests {
             let req = ProviderRequest {
                 kind,
                 model: "test-model".into(),
+                openai_base_url: None,
                 system: "instructions".into(),
                 messages: vec![Message::User(format!("a credential {key}"))],
                 tools: Vec::new(),
@@ -195,7 +323,10 @@ mod tests {
             let kind = ProviderKind::Ollama {
                 base_url: ok.into(),
             };
-            assert!(endpoint(&kind, "llama3").is_ok(), "should accept {ok:?}");
+            assert!(
+                endpoint(&kind, "llama3", None).is_ok(),
+                "should accept {ok:?}"
+            );
         }
         for bad in [
             "http://169.254.169.254",
@@ -208,10 +339,28 @@ mod tests {
                 base_url: bad.into(),
             };
             assert_eq!(
-                endpoint(&kind, "llama3"),
+                endpoint(&kind, "llama3", None),
                 Err(ProviderError::Configuration),
                 "should reject {bad:?}"
             );
         }
+        assert_eq!(
+            endpoint(
+                &ProviderKind::OpenAi,
+                "deepseek-chat",
+                Some("https://api.deepseek.com/v1"),
+            )
+            .unwrap()
+            .to_string(),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            endpoint(
+                &ProviderKind::OpenAi,
+                "deepseek-chat",
+                Some("http://example.com/v1"),
+            ),
+            Err(ProviderError::Configuration),
+        );
     }
 }

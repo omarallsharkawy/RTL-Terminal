@@ -68,6 +68,9 @@ pub enum ChromeAction {
     Sidebar,
     Search,
     Diff,
+    Agent,
+    Composer,
+    Settings,
     Notifications,
     NewTab,
     NewSsh,
@@ -206,8 +209,12 @@ impl WindowLayout {
 pub struct TopBarLayout {
     pub area: Rect,
     pub sidebar: Rect,
+    pub ssh: Option<Rect>,
+    pub composer: Option<Rect>,
     pub search: Rect,
     pub diff: Option<Rect>,
+    pub agent: Option<Rect>,
+    pub settings: Option<Rect>,
     pub notifications: Rect,
 }
 
@@ -216,7 +223,20 @@ impl TopBarLayout {
         area.h > 0.0 && area.w >= 304.0 * scale
     }
 
+    pub fn can_show_quick_actions(area: Rect, scale: f32) -> bool {
+        area.h > 0.0 && area.w >= 520.0 * scale
+    }
+
     pub fn new(area: Rect, scale: f32, stats: Option<DiffStat>) -> Self {
+        Self::new_with_agent(area, scale, stats, None)
+    }
+
+    pub fn new_with_agent(
+        area: Rect,
+        scale: f32,
+        stats: Option<DiffStat>,
+        agent_label: Option<&str>,
+    ) -> Self {
         let pad = (SPACE_8 * scale).min(area.w / 4.0);
         let gap = (SPACE_4 * scale).min(area.w / 8.0);
         let button_h = (28.0 * scale).min(area.h);
@@ -226,16 +246,32 @@ impl TopBarLayout {
         let bell_w = (64.0 * scale).min((side - pad).max(0.0));
         let sidebar = Rect::new(area.x + pad, y, menu_w, button_h);
         let notifications = Rect::new(area.right() - pad - bell_w, y, bell_w, button_h);
+        let quick = Self::can_show_quick_actions(area, scale);
+        let quick_w = 28.0 * scale;
+        let ssh = quick.then(|| Rect::new(sidebar.right() + gap, y, quick_w, button_h));
+        let composer = ssh.map(|rect| Rect::new(rect.right() + gap, y, quick_w, button_h));
+        let settings =
+            quick.then(|| Rect::new(notifications.x - gap - quick_w, y, quick_w, button_h));
+        let agent_anchor = settings.unwrap_or(notifications);
+        let agent = quick.then(|| {
+            let label = agent_label.map(str::trim).filter(|s| !s.is_empty());
+            let w = match label {
+                Some(name) => (36.0 + 7.2 * name.chars().count() as f32).clamp(66.0, 124.0) * scale,
+                None => 32.0 * scale,
+            };
+            Rect::new(agent_anchor.x - gap - w, y, w, button_h)
+        });
+        let right_anchor = agent.unwrap_or(agent_anchor);
         let diff = stats
             .filter(|stats| {
                 (stats.added > 0 || stats.removed > 0) && Self::can_show_diff(area, scale)
             })
             .map(|stats| {
                 let w = (40.0 + 7.0 * stats.label().chars().count() as f32) * scale;
-                Rect::new(notifications.x - gap - w, y, w, button_h)
+                Rect::new(right_anchor.x - gap - w, y, w, button_h)
             });
-        let search_right = diff.unwrap_or(notifications).x - gap;
-        let search_left = sidebar.right() + gap;
+        let search_right = diff.unwrap_or(right_anchor).x - gap;
+        let search_left = composer.unwrap_or(sidebar).right() + gap;
         let center = area.x + area.w / 2.0;
         let centered_room = 2.0 * (center - search_left).min(search_right - center);
         let room = if centered_room >= 80.0 * scale {
@@ -249,16 +285,24 @@ impl TopBarLayout {
         Self {
             area,
             sidebar,
+            ssh,
+            composer,
             search,
             diff,
+            agent,
+            settings,
             notifications,
         }
     }
 
     pub fn with_language(mut self, language: UiLanguage) -> Self {
         self.sidebar = language.mirror(self.sidebar, self.area);
+        self.ssh = self.ssh.map(|rect| language.mirror(rect, self.area));
+        self.composer = self.composer.map(|rect| language.mirror(rect, self.area));
         self.search = language.mirror(self.search, self.area);
         self.diff = self.diff.map(|rect| language.mirror(rect, self.area));
+        self.agent = self.agent.map(|rect| language.mirror(rect, self.area));
+        self.settings = self.settings.map(|rect| language.mirror(rect, self.area));
         self.notifications = language.mirror(self.notifications, self.area);
         self
     }
@@ -268,8 +312,12 @@ impl TopBarLayout {
             use super::hit::Hit;
             [
                 (Some(self.sidebar), ChromeAction::Sidebar),
+                (self.ssh, ChromeAction::NewSsh),
+                (self.composer, ChromeAction::Composer),
                 (Some(self.search), ChromeAction::Search),
                 (self.diff, ChromeAction::Diff),
+                (self.agent, ChromeAction::Agent),
+                (self.settings, ChromeAction::Settings),
                 (Some(self.notifications), ChromeAction::Notifications),
             ]
             .into_iter()

@@ -215,7 +215,7 @@ impl Offscreen {
         encode_layered_pass(
             &mut encoder,
             &view,
-            (&self.quads, &self.shapes, &self.text),
+            (&self.quads, None, &self.shapes, &self.text),
             background,
             opacity,
         )?;

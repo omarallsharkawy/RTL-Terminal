@@ -60,7 +60,6 @@ wgpu = "30.0.0"
 winit = { version = "0.30.12", features = ["rwh_06"] }
 
 [dependencies]
-alacritty_terminal.workspace = true
 anyhow.workspace = true
 cosmic_text.workspace = true
 pollster.workspace = true
@@ -88,6 +87,7 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+alacritty_terminal.workspace = true
 criterion.workspace = true
 glyphon.workspace = true
 png.workspace = true

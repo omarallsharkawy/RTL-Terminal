@@ -1,6 +1,6 @@
 //! Events the event loop receives from shells and terminals (through the event proxy).
 
-use alacritty_terminal::event::{Event as TermEvent, WindowSize};
+use crate::vt::{TermEvent, WindowSize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -162,6 +162,39 @@ impl App {
                 // the command itself.
                 meta.last_command = Some(line.trim_start().to_owned());
             }
+            Signal::Progress { state, percent } => {
+                use crate::shell_integration::ProgressState;
+                match state {
+                    ProgressState::Hidden => meta.clear_status(Some("osc_progress")),
+                    ProgressState::Normal => {
+                        let label = percent.map(|p| format!("{p}%"));
+                        meta.set_status("osc_progress", "working", label.as_deref(), None, None);
+                    }
+                    ProgressState::Error => {
+                        let label = percent.map(|p| format!("{p}%"));
+                        meta.set_status(
+                            "osc_progress",
+                            "error",
+                            label.as_deref(),
+                            None,
+                            Some("error"),
+                        );
+                    }
+                    ProgressState::Indeterminate => {
+                        meta.set_status("osc_progress", "working", None, None, None);
+                    }
+                    ProgressState::Pause => {
+                        let label = percent.map(|p| format!("{p}%"));
+                        meta.set_status(
+                            "osc_progress",
+                            "waiting",
+                            label.as_deref(),
+                            None,
+                            Some("warn"),
+                        );
+                    }
+                }
+            }
             Signal::Mark(kind) => {
                 meta.prompt_state.on_mark(kind);
                 mark_kind = Some(kind);
@@ -170,6 +203,7 @@ impl App {
                     MarkKind::CommandEnd { exit } => {
                         meta.running = false;
                         meta.last_exit = exit;
+                        meta.clear_status(Some("osc_progress"));
                         self.git_diff.refresh(id);
                     }
                     MarkKind::PromptStart | MarkKind::CommandStart => {}
@@ -198,6 +232,9 @@ impl App {
                 is_local,
                 self.shell_name.as_deref(),
             );
+        }
+        if matches!(mark_kind, Some(MarkKind::PromptStart)) {
+            self.agent_panel_prompt_ready(id);
         }
         if command_ended {
             self.agent_panel_command_ended(id, finished_block.as_ref());

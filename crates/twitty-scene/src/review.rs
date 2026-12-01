@@ -5,9 +5,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use alacritty_terminal::term::cell::Flags as CellFlags;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, Rgb};
 use glyphon::TextBounds;
+use twitty_core::vt::{AnsiColor, CellFlags, Rgb};
 use unicode_bidi::{bidi_class, BidiClass};
 use unicode_width::UnicodeWidthChar;
 
@@ -142,6 +141,7 @@ pub fn text_line(text: &str, fg: Rgb) -> LineData {
     LineData {
         cells: cells.into(),
         has_rtl,
+        alt_screen: false,
         hash: hasher.finish(),
     }
 }

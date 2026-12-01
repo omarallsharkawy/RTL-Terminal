@@ -36,6 +36,16 @@ pub enum MenuAction {
     CycleTabColor(usize),
     /// Clear the workspace accent color tag of tab `index`.
     ClearTabColor(usize),
+    /// Directly pick a local CLI agent (`codex`, `claude`, `opencode`, `gemini`, `agy`).
+    SelectCliAgent(String),
+    /// Directly pick an AI backend provider (`anthropic`, `openai`, `gemini`, `ollama`).
+    SelectAiProvider(String),
+    /// Directly set the model for the active AI provider (empty = provider/CLI default).
+    SelectAiModel(String),
+    /// Open Settings directly on the AI configuration page.
+    OpenAiSettings,
+    /// Switch the Composer's Enter-key mode (`"shell"`, `"ai"`, or `"agent"`).
+    SetComposerIntent(String),
 }
 
 /// Actions on one command block.

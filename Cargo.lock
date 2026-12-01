@@ -3561,6 +3561,7 @@ dependencies = [
  "anyhow",
  "cosmic-text",
  "memchr",
+ "png",
  "portable-pty",
  "serde_json",
  "tracing",
@@ -3586,7 +3587,6 @@ dependencies = [
 name = "twitty-render"
 version = "4.1.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "bytemuck",
  "cosmic-text",
@@ -3603,7 +3603,6 @@ dependencies = [
 name = "twitty-scene"
 version = "4.1.0"
 dependencies = [
- "alacritty_terminal",
  "cosmic-text",
  "glyphon",
  "twitty-ai",
@@ -3630,7 +3629,6 @@ dependencies = [
 name = "twitty-style"
 version = "4.1.0"
 dependencies = [
- "alacritty_terminal",
  "cosmic-text",
  "twitty-core",
  "unicode-segmentation",
@@ -3640,7 +3638,6 @@ dependencies = [
 name = "twitty-ui"
 version = "4.1.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "arboard",
  "libc",

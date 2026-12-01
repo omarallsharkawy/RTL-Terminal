@@ -1,6 +1,6 @@
 //! The scrollback search bar: editing the query from key presses, and the text it shows.
 
-use alacritty_terminal::index::Direction;
+use twitty_core::vt::Direction;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 /// Longest scrollback search query kept, in characters.

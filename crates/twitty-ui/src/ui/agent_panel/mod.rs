@@ -33,19 +33,63 @@ pub use state::{AgentFocus, AgentPanelAction, AgentPanelState};
 /// Default panel width as a fraction of the tab content area.
 pub const DEFAULT_WIDTH_FRACTION: f32 = 0.38;
 /// Narrowest panel width in logical pixels.
-pub const MIN_PANEL_PX: f32 = 340.0;
+pub const MIN_PANEL_PX: f32 = 280.0;
 /// Widest panel width in logical pixels.
-pub const MAX_PANEL_PX: f32 = 560.0;
-/// Maximum share of the tab area the panel may occupy (terminal keeps at least 50%).
-pub const MAX_TAB_SHARE: f32 = 0.50;
+pub const MAX_PANEL_PX: f32 = 760.0;
+/// Maximum share of the tab area the panel may occupy (terminal keeps at least 35%).
+pub const MAX_TAB_SHARE: f32 = 0.65;
 /// The panel never docks narrower than this (logical px).
 pub const MIN_USABLE_PX: f32 = 240.0;
-/// On a narrow window the terminal may shrink below 50%, but never below this (logical px).
+/// On a narrow window the terminal may shrink below 35%, but never below this (logical px).
 pub const MIN_TERMINAL_PX: f32 = 160.0;
 /// Fixed header height in logical pixels (AGENT.md §1.1).
 pub const HEADER_HEIGHT_PX: f32 = 36.0;
 /// Hit slop along the draggable divider edge in logical pixels.
-pub const DIVIDER_HIT_PX: f32 = 6.0;
+pub const DIVIDER_HIT_PX: f32 = 10.0;
+
+/// Which side of the terminal area the docked Agent panel sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AgentPanelSide {
+    /// Follow UI language (right in English, left in Arabic).
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+impl AgentPanelSide {
+    pub fn from_config(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn is_left(self, language: UiLanguage) -> bool {
+        match self {
+            Self::Left => true,
+            Self::Right => false,
+            Self::Auto => language == UiLanguage::Arabic,
+        }
+    }
+
+    pub fn flipped(self, language: UiLanguage) -> Self {
+        if self.is_left(language) {
+            Self::Right
+        } else {
+            Self::Left
+        }
+    }
+}
 /// Maximum visible lines in a collapsed Plan card before expansion.
 pub const PLAN_COLLAPSED_LINES: usize = 6;
 /// Maximum visible lines in the footer composer editor.
@@ -92,14 +136,28 @@ pub const EXAMPLE_CHIPS: [ExampleChip; 3] = [
     },
 ];
 
-/// Split the tab's `content` rect into `(terminal_area, panel_area)` per AGENT.md §1.1 & §1.5:
-/// 38% default (340–560 logical px), keeping the terminal at least 50% wide.
-/// Docks on the right in English UI and on the left in Arabic UI.
+/// Split the tab's `content` rect into `(terminal_area, panel_area)` using the UI language's
+/// default side (right in English, left in Arabic).
 pub fn split_agent_content(
     content: Rect,
     scale: f32,
     custom_width_logical: Option<f32>,
     language: UiLanguage,
+) -> (Rect, Option<Rect>) {
+    split_agent_content_on_side(
+        content,
+        scale,
+        custom_width_logical,
+        language == UiLanguage::Arabic,
+    )
+}
+
+/// Split the tab's `content` rect into `(terminal_area, panel_area)` docked on the left or right.
+pub fn split_agent_content_on_side(
+    content: Rect,
+    scale: f32,
+    custom_width_logical: Option<f32>,
+    dock_left: bool,
 ) -> (Rect, Option<Rect>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -128,7 +186,7 @@ pub fn split_agent_content(
         return (content, None);
     }
     let term_w = (content.w - width).max(0.0);
-    if language == UiLanguage::Arabic {
+    if dock_left {
         (
             Rect::new(content.x + width, content.y, term_w, content.h),
             Some(Rect::new(content.x, content.y, width, content.h)),
@@ -147,12 +205,28 @@ pub fn split_agent_content(
 }
 
 /// Convert a pointer drag X coordinate inside the full tab content area into a clamped logical
-/// width for the docked agent panel.
+/// width for the docked agent panel (using the UI language's default side).
 pub fn width_from_divider_drag(
     tab_content: Rect,
     pointer_x: f64,
     scale: f32,
     language: UiLanguage,
+) -> f32 {
+    width_from_divider_drag_on_side(
+        tab_content,
+        pointer_x,
+        scale,
+        language == UiLanguage::Arabic,
+    )
+}
+
+/// Convert a pointer drag X coordinate into a clamped logical width for a left- or right-docked
+/// Agent panel.
+pub fn width_from_divider_drag_on_side(
+    tab_content: Rect,
+    pointer_x: f64,
+    scale: f32,
+    dock_left: bool,
 ) -> f32 {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -160,7 +234,7 @@ pub fn width_from_divider_drag(
         1.0
     };
     let px = pointer_x as f32;
-    let raw_phys = if language == UiLanguage::Arabic {
+    let raw_phys = if dock_left {
         px - tab_content.x
     } else {
         tab_content.right() - px

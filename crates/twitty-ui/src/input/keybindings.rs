@@ -776,6 +776,7 @@ pub fn default_chords_for(command_name: &str) -> Vec<Chord> {
         "focus.up" => vec![a(ArrowUp)],
         "focus.down" => vec![a(ArrowDown)],
         "sidebar.toggle" => vec![cs(KeyB)],
+        "panels.toggle" => vec![Chord::new(true, false, true, false, KeyB)],
         "attention.next" => vec![cs(KeyU)],
         "notifications.list" => vec![cs(KeyI)],
         "notifications.jump-unread" => vec![cs(KeyJ)],

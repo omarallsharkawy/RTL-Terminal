@@ -207,6 +207,8 @@ pub enum ComposerAction {
     DiscardAi,
     /// A Twitty command or saved workflow picked from the slash menu, by name.
     RunCommand(String),
+    /// Ctrl+Shift+Enter handed this prompt directly to the docked Agent Panel.
+    SendToAgent(String),
 }
 
 /// Extract a natural-language AI request when the composer buffer starts with `#`.
@@ -626,7 +628,13 @@ impl ComposerState {
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                if ctrl && !shift && !alt && !super_key {
+                if ctrl && shift && !alt && !super_key {
+                    if let Some(req) = extract_ai_request(self.editor.text()) {
+                        self.reset();
+                        return ComposerAction::SendToAgent(req);
+                    }
+                    ComposerAction::None
+                } else if ctrl && !shift && !alt && !super_key {
                     if self.ai_enabled {
                         if let Some(req) = extract_ai_request(self.editor.text()) {
                             self.popup = None;

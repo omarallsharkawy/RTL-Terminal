@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::{KeyEvent, MouseButton};
 use winit::keyboard::PhysicalKey;
 use winit::window::CursorIcon;
@@ -71,6 +71,44 @@ pub(super) struct ComposerHost {
     /// Persistent subprocess generator lane (git/docker/systemctl/etc.) so slow commands never
     /// stall fast filesystem completions.
     gen_worker: Option<mpsc::Sender<GeneratorKey>>,
+    /// Accumulated fractional wheel deltas for scrolling the completion/slash popup.
+    popup_scroll_steps: crate::input::mouse::StepAccumulator,
+    /// What pressing Enter in the composer does (`Shell`, `AiCommand`, or `AskAgent`).
+    input_mode: ComposerInputMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ComposerInputMode {
+    #[default]
+    Shell,
+    AiCommand,
+    AskAgent,
+}
+
+impl ComposerInputMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::AiCommand => "ai",
+            Self::AskAgent => "agent",
+        }
+    }
+
+    pub fn from_str_id(s: &str) -> Self {
+        match s {
+            "ai" => Self::AiCommand,
+            "agent" => Self::AskAgent,
+            _ => Self::Shell,
+        }
+    }
+
+    pub fn label(self, lang: crate::ui::chrome::UiLanguage) -> &'static str {
+        match self {
+            Self::Shell => lang.t("Shell"),
+            Self::AiCommand => lang.t("AI command"),
+            Self::AskAgent => lang.t("Ask agent"),
+        }
+    }
 }
 
 enum FsJob {
@@ -194,6 +232,15 @@ impl ComposerHost {
 }
 
 impl App {
+    pub(super) fn composer_input_mode_id(&self) -> &'static str {
+        self.composer.input_mode.as_str()
+    }
+
+    pub(super) fn set_composer_input_mode(&mut self, id: &str) {
+        self.composer.input_mode = ComposerInputMode::from_str_id(id);
+        self.window.request_redraw();
+    }
+
     /// Whether the composer should currently be drawn on the focused pane.
     pub(super) fn composer_visible(&self) -> bool {
         let mode = self.config.composer_mode();
@@ -229,10 +276,25 @@ impl App {
     pub(super) fn toggle_composer(&mut self) {
         let mode = self.config.composer_mode();
         if mode == ComposerMode::Off {
+            self.toast(
+                crate::ui::toast::ToastKind::Info,
+                crate::ui::chrome::t("Command composer is disabled in Settings"),
+            );
             return;
         }
         if self.composer_visible() && self.composer.focused {
             self.close_composer();
+            return;
+        }
+        if self
+            .focused_id()
+            .and_then(|id| self.ws.pane(id))
+            .is_some_and(|p| p.mode().contains(TermMode::ALT_SCREEN))
+        {
+            self.toast(
+                crate::ui::toast::ToastKind::Info,
+                crate::ui::chrome::t("Composer is unavailable inside full-screen terminal apps"),
+            );
             return;
         }
         self.reset_pointer_gesture();
@@ -808,7 +870,38 @@ impl App {
                 }
                 self.window.request_redraw();
             }
+            ComposerAction::SendToAgent(prompt) => {
+                self.close_composer();
+                if !self.agent_panel.state.is_open() {
+                    self.toggle_agent_panel();
+                }
+                self.agent_panel.state.language = self.window.ui_language();
+                let action = self.agent_panel.state.submit_prompt(prompt);
+                self.run_agent_panel_action(action);
+                self.window.request_redraw();
+            }
             ComposerAction::Submit(cmd) => {
+                let already_ai_ready = matches!(
+                    self.ai.composer_ai,
+                    crate::ai::ComposerAiState::Ready { .. }
+                );
+                if self.config.ai && !already_ai_ready {
+                    match self.composer.input_mode {
+                        ComposerInputMode::AiCommand if !cmd.trim().is_empty() => {
+                            let req = cmd.trim().trim_start_matches('#').trim().to_owned();
+                            if !req.is_empty() {
+                                self.trigger_composer_ai(req);
+                                return;
+                            }
+                        }
+                        ComposerInputMode::AskAgent if !cmd.trim().is_empty() => {
+                            self.composer.state.editor.clear();
+                            self.apply_composer_action(ComposerAction::SendToAgent(cmd), cwd);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 self.clear_composer_ai_state();
                 if !cmd.trim().is_empty() {
                     self.composer.history.push_session(&cmd);
@@ -890,7 +983,7 @@ impl App {
         let ai_view = self.composer_ai_view();
         let has_lints =
             !self.composer.state.slash_menu_open() && self.composer.last_has_lints.get();
-        Some(ComposerLayout::with_ai_and_lint(
+        Some(ComposerLayout::with_ai_controls(
             pane_rect,
             metrics,
             metrics.scale,
@@ -900,6 +993,8 @@ impl App {
             ai_view.enabled,
             ai_view.has_banner(),
             has_lints,
+            ai_view.provider_label.is_some(),
+            ai_view.mode_label.is_some(),
         ))
     }
 
@@ -908,10 +1003,46 @@ impl App {
         let layout = self.composer_layout()?;
         match layout.hit(x, y) {
             ComposerHit::Outside => None,
-            ComposerHit::PopupItem(_) | ComposerHit::GenerateButton => Some(CursorIcon::Pointer),
+            ComposerHit::PopupItem(_)
+            | ComposerHit::ModeButton
+            | ComposerHit::ModelButton
+            | ComposerHit::GenerateButton => Some(CursorIcon::Pointer),
             ComposerHit::Input => Some(CursorIcon::Text),
             ComposerHit::Card | ComposerHit::Popup => Some(CursorIcon::Default),
         }
+    }
+
+    /// Scroll the composer's open completion/slash popup when the pointer is over it.
+    /// Returns `true` only when consumed, so scrolling over the idle composer box still scrolls
+    /// the terminal pane behind it.
+    pub(super) fn on_composer_wheel(&mut self, lines: f64) -> bool {
+        let Some(layout) = self.composer_layout() else {
+            return false;
+        };
+        let (x, y) = self.pointer.pos;
+        if !matches!(
+            layout.hit(x, y),
+            ComposerHit::Popup | ComposerHit::PopupItem(_)
+        ) {
+            return false;
+        }
+        let steps = self.composer.popup_scroll_steps.add(lines / 1.5);
+        if steps == 0 {
+            return true;
+        }
+        if let Some(popup) = self.composer.state.popup.as_mut() {
+            let len = popup.items.len();
+            if len > 0 {
+                let max = (len - 1) as isize;
+                let next =
+                    (popup.selected.min(len - 1) as isize - steps as isize).clamp(0, max) as usize;
+                if next != popup.selected {
+                    popup.selected = next;
+                    self.window.request_redraw();
+                }
+            }
+        }
+        true
     }
 
     /// Handle a mouse press when the composer is visible. Returns true if consumed.
@@ -934,18 +1065,56 @@ impl App {
                 }
                 false
             }
+            ComposerHit::ModeButton => {
+                self.composer.focused = true;
+                if button == MouseButton::Left {
+                    let anchor = layout
+                        .mode_button
+                        .map(|r| (r.x, r.y))
+                        .unwrap_or((x as f32, y as f32));
+                    self.open_composer_mode_menu(anchor);
+                }
+                true
+            }
+            ComposerHit::ModelButton => {
+                self.composer.focused = true;
+                if button == MouseButton::Left {
+                    let anchor = layout
+                        .model_button
+                        .map(|r| (r.x, r.y))
+                        .unwrap_or((x as f32, y as f32));
+                    self.open_ai_picker_menu(anchor);
+                }
+                true
+            }
             ComposerHit::GenerateButton => {
                 self.composer.focused = true;
-                if button == MouseButton::Left && self.config.ai && !self.composer.state.ai_loading
-                {
-                    if let Some(req) =
+                if button == MouseButton::Left && self.config.ai {
+                    if self.composer.state.ai_loading {
+                        self.cancel_ai_request();
+                    } else if self.composer.input_mode == ComposerInputMode::AskAgent {
+                        let text = self.composer.state.editor.text().trim().to_owned();
+                        if !text.is_empty() {
+                            self.composer.state.editor.clear();
+                            let cwd = self.focused_id().and_then(|id| self.pane_cwd(id));
+                            self.apply_composer_action(
+                                ComposerAction::SendToAgent(text),
+                                cwd.as_deref(),
+                            );
+                        }
+                    } else if let Some(req) =
                         crate::composer::extract_ai_request(self.composer.state.editor.text())
                     {
                         self.trigger_composer_ai(req);
                     } else {
-                        self.composer.state.editor.set_text("# ".into());
-                        self.cursor_blink.reset(Instant::now());
-                        self.window.request_redraw();
+                        let raw = self.composer.state.editor.text().trim().to_owned();
+                        if !raw.is_empty() {
+                            self.trigger_composer_ai(raw);
+                        } else {
+                            self.composer.state.editor.set_text("# ".into());
+                            self.cursor_blink.reset(Instant::now());
+                            self.window.request_redraw();
+                        }
                     }
                 }
                 true

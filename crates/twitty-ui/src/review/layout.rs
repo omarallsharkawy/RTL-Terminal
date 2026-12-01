@@ -9,22 +9,39 @@ use crate::layout::Rect;
 pub const PANEL_FRACTION: f32 = 0.45;
 /// Narrowest panel, in logical pixels (when the window allows it).
 pub const MIN_PANEL_PX: f32 = 360.0;
+/// Widest panel, in logical pixels (when dragged).
+pub const MAX_PANEL_PX: f32 = 960.0;
 /// Width always left to the panes, in logical pixels.
 pub const MIN_TERMINAL_PX: f32 = 160.0;
 /// Below this width (logical pixels) the panel is not shown at all.
 pub const MIN_USABLE_PX: f32 = 200.0;
+/// Half-width of the pointer grab zone along the panel's left border (logical px).
+pub const DIVIDER_GRAB_PX: f32 = 6.0;
 
 /// Split the pane area `content` into the panes' part and the panel on its right: 45 % of the
 /// window, at least 360 px, leaving the panes at least 160 px. `None` when there is no room.
 pub fn split_content(content: Rect, window_width: f32, scale: f32) -> (Rect, Option<Rect>) {
+    split_content_with_width(content, window_width, scale, None)
+}
+
+/// Like [`split_content`], honoring an optional user-dragged logical width.
+pub fn split_content_with_width(
+    content: Rect,
+    window_width: f32,
+    scale: f32,
+    custom_width_logical: Option<f32>,
+) -> (Rect, Option<Rect>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    let want = (window_width * PANEL_FRACTION)
-        .max(MIN_PANEL_PX * scale)
-        .round();
+    let want = match custom_width_logical.filter(|w| w.is_finite() && *w > 0.0) {
+        Some(logical) => (logical.clamp(MIN_PANEL_PX, MAX_PANEL_PX) * scale).round(),
+        None => (window_width * PANEL_FRACTION)
+            .max(MIN_PANEL_PX * scale)
+            .round(),
+    };
     let room = (content.w - MIN_TERMINAL_PX * scale).floor();
     let width = want.min(room);
     if !width.is_finite() || width < MIN_USABLE_PX * scale {
@@ -41,10 +58,24 @@ pub fn split_content(content: Rect, window_width: f32, scale: f32) -> (Rect, Opt
     )
 }
 
+/// Compute a new logical Review panel width from a divider drag at `pointer_x` inside `tab_content`.
+pub fn width_from_divider_drag(tab_content: Rect, scale: f32, pointer_x: f64) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let max_by_room = ((tab_content.w - MIN_TERMINAL_PX * scale) / scale).max(MIN_PANEL_PX);
+    let raw_logical = (tab_content.right() - pointer_x as f32) / scale;
+    raw_logical.clamp(MIN_PANEL_PX, MAX_PANEL_PX.min(max_by_room))
+}
+
 /// What lies under the pointer in the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelHit {
     Outside,
+    /// On the draggable inner edge separating panes from the review panel.
+    Divider,
     /// Inside, on nothing clickable.
     Inside,
     Close,
@@ -214,6 +245,13 @@ impl PanelLayout {
 
     /// What `(x, y)` is over, with rows `top..len` scrolled into the body.
     pub fn hit(&self, x: f64, y: f64, top: usize, len: usize, gutter_cols: usize) -> PanelHit {
+        let grab = (DIVIDER_GRAB_PX * self.border).max(DIVIDER_GRAB_PX) as f64;
+        if (x - self.panel.x as f64).abs() <= grab
+            && y >= self.panel.y as f64
+            && y <= self.panel.bottom() as f64
+        {
+            return PanelHit::Divider;
+        }
         if !self.panel.contains(x, y) {
             return PanelHit::Outside;
         }

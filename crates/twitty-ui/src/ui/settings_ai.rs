@@ -67,6 +67,8 @@ pub const HARD_DENY_SUMMARY: [&str; 8] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiTextField {
     OllamaUrl,
+    Model,
+    OpenAiBaseUrl,
     CostCap,
     AllowListAdd,
     ApiKey(usize),
@@ -85,6 +87,10 @@ pub struct AiSettingsState {
     pub active_field: Option<AiTextField>,
     /// Temporary masked buffer while typing an API key (scrubbed immediately on save/cancel).
     pub key_draft: String,
+    /// Draft text for active provider's model override (blank = provider default).
+    pub model_draft: String,
+    /// Draft text for OpenAI-compatible base URL (blank = `<https://api.openai.com/v1>`).
+    pub openai_base_url_draft: String,
     /// Draft text for monthly cost cap in USD (blank = off).
     pub cost_cap_draft: String,
     /// Draft argv prefix for adding to the per-project allow-list.
@@ -106,10 +112,39 @@ impl AiSettingsState {
 
     /// Initialize drafts from `config`.
     pub fn sync_from_config(&mut self, config: &TwittyConfig) {
+        self.model_draft = active_model_override(config).unwrap_or_default().to_owned();
+        self.openai_base_url_draft = config.ai_openai_base_url.clone().unwrap_or_default();
         self.cost_cap_draft = config
             .ai_monthly_cost_cap_usd
             .map(|v| format!("{v:.2}"))
             .unwrap_or_default();
+    }
+
+    /// Commit `model_draft` to the active provider's model config field.
+    pub fn commit_model(&mut self, config: &mut TwittyConfig) -> bool {
+        let next = {
+            let t = self.model_draft.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        let slot = active_model_slot_mut(config);
+        if *slot != next {
+            *slot = next;
+            return true;
+        }
+        false
+    }
+
+    /// Commit `openai_base_url_draft` to `config.ai_openai_base_url`.
+    pub fn commit_openai_base_url(&mut self, config: &mut TwittyConfig) -> bool {
+        let next = {
+            let t = self.openai_base_url_draft.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        if config.ai_openai_base_url != next {
+            config.ai_openai_base_url = next;
+            return true;
+        }
+        false
     }
 
     /// Scrub and clear the temporary API key draft buffer.
@@ -307,6 +342,39 @@ fn contains_shell_metachar(s: &str) -> bool {
         || s.contains('\r')
 }
 
+/// Return the configured model override for the currently selected default provider.
+pub fn active_model_override(config: &TwittyConfig) -> Option<&str> {
+    match config.ai_default_provider.as_deref().unwrap_or("") {
+        "anthropic" => config.ai_anthropic_model.as_deref(),
+        "openai" => config.ai_openai_model.as_deref(),
+        "gemini" => config.ai_gemini_model.as_deref(),
+        "ollama" => config.ai_ollama_model.as_deref(),
+        _ => config.ai_cli_model.as_deref(),
+    }
+}
+
+/// Return a mutable reference to the model override slot for the active provider.
+pub fn active_model_slot_mut(config: &mut TwittyConfig) -> &mut Option<String> {
+    match config.ai_default_provider.as_deref().unwrap_or("") {
+        "anthropic" => &mut config.ai_anthropic_model,
+        "openai" => &mut config.ai_openai_model,
+        "gemini" => &mut config.ai_gemini_model,
+        "ollama" => &mut config.ai_ollama_model,
+        _ => &mut config.ai_cli_model,
+    }
+}
+
+/// Default model placeholder for the currently selected provider.
+pub fn active_model_placeholder(config: &TwittyConfig) -> &'static str {
+    match config.ai_default_provider.as_deref().unwrap_or("") {
+        "anthropic" => "claude-sonnet-4-6",
+        "openai" => "gpt-4.1-mini",
+        "gemini" => "gemini-2.5-flash",
+        "ollama" => "qwen2.5",
+        _ => "CLI default",
+    }
+}
+
 /// Physical-pixel layout of the Settings → AI section.
 #[derive(Clone, Debug)]
 pub struct AiSectionLayout {
@@ -316,12 +384,15 @@ pub struct AiSectionLayout {
     pub cli_agent_buttons: Vec<(usize, Rect)>,
     pub api_rows: Vec<AiApiRowLayout>,
     pub ollama_input: Rect,
+    pub model_input: Rect,
+    pub openai_base_url_input: Rect,
     pub cost_cap_input: Rect,
     pub allow_input: Rect,
     pub allow_add_button: Rect,
     pub allow_entries: Vec<(usize, Rect, Rect)>,
     pub deny_box: Rect,
     pub clear_history_button: Rect,
+    pub test_connection_button: Rect,
     pub notice_rect: Option<Rect>,
 }
 
@@ -334,12 +405,15 @@ impl Default for AiSectionLayout {
             cli_agent_buttons: Vec::new(),
             api_rows: Vec::new(),
             ollama_input: zero,
+            model_input: zero,
+            openai_base_url_input: zero,
             cost_cap_input: zero,
             allow_input: zero,
             allow_add_button: zero,
             allow_entries: Vec::new(),
             deny_box: zero,
             clear_history_button: zero,
+            test_connection_button: zero,
             notice_rect: None,
         }
     }
@@ -410,8 +484,56 @@ pub fn engine_config(
             (root, argv)
         })
         .collect();
+    let mut models = twitty_ai::engine::ProviderModels::default();
+    if let Some(m) = config
+        .ai_cli_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        models.cli = m.to_owned();
+    }
+    if let Some(m) = config
+        .ai_anthropic_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        models.anthropic = m.to_owned();
+    }
+    if let Some(m) = config
+        .ai_openai_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        models.openai = m.to_owned();
+    }
+    if let Some(m) = config
+        .ai_gemini_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        models.gemini = m.to_owned();
+    }
+    if let Some(m) = config
+        .ai_ollama_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        models.ollama = m.to_owned();
+    }
     twitty_ai::engine::EngineConfig {
         provider,
+        models,
+        openai_base_url: config
+            .ai_openai_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         timeout: std::time::Duration::from_secs(config.ai_timeout_secs),
         // One request can never spend more than the whole monthly cap.
         cost_cap_micros_usd: config

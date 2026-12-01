@@ -27,6 +27,26 @@ use crate::render::scene::composer::{ComposerAiBanner, ComposerAiView};
 /// Spinner dot step interval while waiting on a local coding agent.
 const SPINNER_INTERVAL: Duration = Duration::from_millis(240);
 
+/// Resolved execution backend for Composer AI and Block Explain/Fix requests.
+enum ResolvedAiBackend {
+    Cli {
+        argv: Vec<String>,
+        display: String,
+    },
+    Direct {
+        config: Box<twitty_ai::engine::EngineConfig>,
+        display: String,
+    },
+}
+
+impl ResolvedAiBackend {
+    fn display_name(&self) -> &str {
+        match self {
+            Self::Cli { display, .. } | Self::Direct { display, .. } => display,
+        }
+    }
+}
+
 /// Window-wide built-in AI state owned by `App`.
 pub(super) struct AiHost {
     consent: AiConsentStore,
@@ -146,9 +166,34 @@ impl App {
         }
     }
 
-    fn resolve_configured_ai_agent(&self) -> Result<Vec<String>, AiError> {
+    fn resolve_configured_ai_backend(&self) -> Result<ResolvedAiBackend, AiError> {
+        if !self.config.ai {
+            return Err(AiError::Disabled);
+        }
+        let provider = self
+            .config
+            .ai_default_provider
+            .as_deref()
+            .unwrap_or("cli")
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(
+            provider.as_str(),
+            "anthropic" | "openai" | "gemini" | "ollama"
+        ) {
+            let engine_cfg = crate::ui::settings_ai::engine_config(
+                &self.config,
+                &self.agent_panel.state.available_clis,
+                |_| true,
+            );
+            let display = engine_cfg.provider_info().display;
+            return Ok(ResolvedAiBackend::Direct {
+                config: Box::new(engine_cfg),
+                display,
+            });
+        }
         let path = std::env::var_os("PATH");
-        resolve_ai_agent(
+        let mut argv = resolve_ai_agent(
             self.config.ai,
             self.config.ai_agent.as_deref(),
             self.config.agent_command.as_deref(),
@@ -157,7 +202,23 @@ impl App {
         .map_err(|e| match e {
             AiResolveError::Disabled => AiError::Disabled,
             AiResolveError::NotFound => AiError::NoAgent,
-        })
+        })?;
+        if let Some(model) = self
+            .config
+            .ai_cli_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !argv
+                .iter()
+                .any(|a| a == "--model" || a.starts_with("--model="))
+            {
+                argv.push(format!("--model={model}"));
+            }
+        }
+        let display = agent_display_name(&argv);
+        Ok(ResolvedAiBackend::Cli { argv, display })
     }
 
     // ---- Natural language to command (composer) ----
@@ -168,8 +229,8 @@ impl App {
         if request.is_empty() {
             return;
         }
-        let agent = match self.resolve_configured_ai_agent() {
-            Ok(a) => a,
+        let backend = match self.resolve_configured_ai_backend() {
+            Ok(b) => b,
             Err(err) => {
                 self.ai.composer_ai = ComposerAiState::Error {
                     message: err.message_localized(),
@@ -181,16 +242,16 @@ impl App {
         };
         if !self.ai.consent.is_accepted() {
             self.ai.pending_consent = Some(PendingConsent {
-                agent_name: agent_display_name(&agent),
+                agent_name: backend.display_name().to_owned(),
                 action: PendingAiAction::ComposerGenerate { request },
             });
             self.window.request_redraw();
             return;
         }
-        self.start_composer_ai_request(agent, request);
+        self.start_composer_ai_request(backend, request);
     }
 
-    fn start_composer_ai_request(&mut self, agent: Vec<String>, request: String) {
+    fn start_composer_ai_request(&mut self, backend: ResolvedAiBackend, request: String) {
         self.ai.cancel_active();
         let request_id = self.ai.take_request_id();
         let cancel = AiCancel::new();
@@ -213,15 +274,26 @@ impl App {
         let os = current_os_name();
         let lang = self.window.ui_language();
         let prompt = nl_to_command_prompt(&request, cwd.as_deref(), os, &shell, lang);
-        let argv = non_interactive_argv(&agent, &prompt);
         let timeout = Duration::from_secs(self.config.ai_timeout_secs.max(1));
         let proxy = self.proxy.clone();
 
         let spawn = std::thread::Builder::new()
             .name("twitty-ai-composer".into())
             .spawn(move || {
-                let res = run_command_blocking(&argv, timeout, MAX_AI_OUTPUT_BYTES, &cancel)
-                    .and_then(|raw| parse_command_reply(&raw).ok_or(AiError::UnparseableReply));
+                let raw = match backend {
+                    ResolvedAiBackend::Cli { argv, .. } => {
+                        let cmd = non_interactive_argv(&argv, &prompt);
+                        run_command_blocking(&cmd, timeout, MAX_AI_OUTPUT_BYTES, &cancel)
+                    }
+                    ResolvedAiBackend::Direct { config, .. } => {
+                        let secrets = twitty_store::SystemSecretStore::new();
+                        twitty_ai::engine::complete_one_shot(
+                            &config, &secrets, &prompt, timeout, &cancel,
+                        )
+                    }
+                };
+                let res =
+                    raw.and_then(|out| parse_command_reply(&out).ok_or(AiError::UnparseableReply));
                 let _ = proxy.send_event(AppEvent::AiComplete(
                     request_id,
                     AiResult::ComposerCommand(res),
@@ -284,8 +356,8 @@ impl App {
             return;
         };
         let exit_code = block_text.exit.unwrap_or(1);
-        let agent = match self.resolve_configured_ai_agent() {
-            Ok(a) => a,
+        let backend = match self.resolve_configured_ai_backend() {
+            Ok(b) => b,
             Err(err) => {
                 self.ai.block_card = Some(BlockAiCardState {
                     pane_id: id,
@@ -302,7 +374,7 @@ impl App {
         };
         if !self.ai.consent.is_accepted() {
             self.ai.pending_consent = Some(PendingConsent {
-                agent_name: agent_display_name(&agent),
+                agent_name: backend.display_name().to_owned(),
                 action: PendingAiAction::BlockAnalyze {
                     pane_id: id,
                     block_id,
@@ -312,12 +384,12 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        self.start_block_ai_request(agent, id, block_id, mode);
+        self.start_block_ai_request(backend, id, block_id, mode);
     }
 
     fn start_block_ai_request(
         &mut self,
-        agent: Vec<String>,
+        backend: ResolvedAiBackend,
         id: PaneId,
         block_id: u64,
         mode: BlockAiMode,
@@ -363,15 +435,25 @@ impl App {
             &shell,
             lang,
         );
-        let argv = non_interactive_argv(&agent, &prompt);
         let timeout = Duration::from_secs(self.config.ai_timeout_secs.max(1));
         let proxy = self.proxy.clone();
 
         let spawn = std::thread::Builder::new()
             .name("twitty-ai-block".into())
             .spawn(move || {
-                let res = run_command_blocking(&argv, timeout, MAX_AI_OUTPUT_BYTES, &cancel)
-                    .and_then(|raw| parse_explain_reply(&raw).ok_or(AiError::EmptyReply));
+                let raw = match backend {
+                    ResolvedAiBackend::Cli { argv, .. } => {
+                        let cmd = non_interactive_argv(&argv, &prompt);
+                        run_command_blocking(&cmd, timeout, MAX_AI_OUTPUT_BYTES, &cancel)
+                    }
+                    ResolvedAiBackend::Direct { config, .. } => {
+                        let secrets = twitty_store::SystemSecretStore::new();
+                        twitty_ai::engine::complete_one_shot(
+                            &config, &secrets, &prompt, timeout, &cancel,
+                        )
+                    }
+                };
+                let res = raw.and_then(|out| parse_explain_reply(&out).ok_or(AiError::EmptyReply));
                 let _ = proxy.send_event(AppEvent::AiComplete(
                     request_id,
                     AiResult::BlockAnalysis(res),
@@ -541,8 +623,8 @@ impl App {
         if let Err(err) = self.ai.consent.save_default() {
             crate::config::warn(format!("twitty: could not save AI consent ({err})"));
         }
-        let agent = match self.resolve_configured_ai_agent() {
-            Ok(a) => a,
+        let backend = match self.resolve_configured_ai_backend() {
+            Ok(b) => b,
             Err(err) => {
                 match pending.action {
                     PendingAiAction::ComposerGenerate { .. } => {
@@ -572,14 +654,14 @@ impl App {
         };
         match pending.action {
             PendingAiAction::ComposerGenerate { request } => {
-                self.start_composer_ai_request(agent, request);
+                self.start_composer_ai_request(backend, request);
             }
             PendingAiAction::BlockAnalyze {
                 pane_id,
                 block_id,
                 mode,
             } => {
-                self.start_block_ai_request(agent, pane_id, block_id, mode);
+                self.start_block_ai_request(backend, pane_id, block_id, mode);
             }
         }
     }
@@ -720,9 +802,18 @@ impl App {
                 message: message.clone(),
             },
         };
+        let lang = self.window.ui_language();
+        let mode_label = self.config.ai.then(|| {
+            super::composer::ComposerInputMode::from_str_id(self.composer_input_mode_id())
+                .label(lang)
+                .to_owned()
+        });
+        let provider_label = self.config.ai.then(|| self.active_ai_badge_label());
         ComposerAiView {
             enabled: self.config.ai,
             banner,
+            provider_label,
+            mode_label,
         }
     }
 

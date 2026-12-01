@@ -48,6 +48,10 @@ pub const SUPPORTED_METHODS: &[&str] = &[
     "tab.color",
     "pane.send-text",
     "pane.read",
+    "block.list",
+    "block.read",
+    "memory.search",
+    "memory.remember",
     "notify",
     // cmux v2 workspaces (= Twitty tabs)
     "workspace.list",
@@ -125,6 +129,23 @@ pub(crate) trait ControlHost {
     fn new_ssh_tab(&mut self, _destination: &str, _name: Option<&str>) -> Result<Value, String> {
         Err("SSH tabs are not available here".into())
     }
+    /// Search approved SQLite Project Memory (`memory.search`).
+    fn memory_search(
+        &self,
+        _query: &str,
+        _cwd: Option<&std::path::Path>,
+        _limit: usize,
+    ) -> Result<Value, String> {
+        Err("project memory is not available here".into())
+    }
+    /// Save a redacted fact to Project Memory (`memory.remember`).
+    fn memory_remember(
+        &mut self,
+        _project_root: Option<&std::path::Path>,
+        _text: &str,
+    ) -> Result<Value, String> {
+        Err("project memory is not available here".into())
+    }
 }
 
 /// Dispatch `req` only if `cancelled` has not been set (e.g. when the control caller already
@@ -190,6 +211,12 @@ pub(crate) fn dispatch_request(host: &mut impl ControlHost, req: Request) -> (Re
         // ---- Existing Twitty ctl methods (kept unchanged) ----
         "command.list" | "command.run" | "tab.list" | "tab.new" | "tab.new-ssh"
         | "pane.send-text" | "pane.read" | "notify" => dispatch_twitty_native(host, &req),
+
+        // ---- Command blocks & project memory (for `twitty mcp` & `twitty ctl`) ----
+        "block.list" => (handle_block_list(host, id, params), false),
+        "block.read" => (handle_block_read(host, id, params), false),
+        "memory.search" => (handle_memory_search(host, id, params), false),
+        "memory.remember" => (handle_memory_remember(host, id, params), false),
 
         // ---- Overlapping methods: pane.list, pane.focus, pane.split ----
         "pane.list" => {

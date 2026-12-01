@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::{KeyEvent, MouseButton};
 use winit::keyboard::PhysicalKey;
 use winit::window::CursorIcon;
@@ -37,12 +37,15 @@ impl App {
         }
         self.reset_pointer_gesture();
         self.review.open();
+        self.window
+            .set_review_panel_width(self.config.review_panel_width);
         self.window.set_review_open(true);
         self.apply_layout();
         self.refresh_review();
     }
 
     pub(super) fn close_review(&mut self) {
+        self.dragging_review_divider = false;
         self.review.close();
         self.window.set_review_open(false);
         self.apply_layout();
@@ -223,6 +226,11 @@ impl App {
             }
             return false;
         }
+        if button == MouseButton::Left && hit == PanelHit::Divider {
+            self.dragging_review_divider = true;
+            self.window.set_cursor_icon(CursorIcon::ColResize);
+            return true;
+        }
         if button == MouseButton::Left {
             let cmd = self.review.click(hit, layout.page_rows());
             self.run_review_cmd(cmd);
@@ -231,6 +239,34 @@ impl App {
             self.window.request_redraw();
         }
         true
+    }
+
+    /// Handle pointer release for Review panel divider dragging.
+    pub(super) fn review_mouse_release(&mut self, button: MouseButton) -> bool {
+        if self.dragging_review_divider && button == MouseButton::Left {
+            self.dragging_review_divider = false;
+            self.schedule_config_save();
+            return true;
+        }
+        false
+    }
+
+    /// Handle pointer motion for Review panel divider dragging and hover cursor shapes.
+    pub(super) fn review_mouse_move(&mut self, x: f64, y: f64) -> Option<CursorIcon> {
+        if self.dragging_review_divider {
+            if let (Some(tab_content), Some(metrics)) = (
+                self.window.review_tab_content_rect(&self.ws),
+                self.window.metrics(),
+            ) {
+                let width =
+                    crate::review::layout::width_from_divider_drag(tab_content, metrics.scale, x);
+                self.config.review_panel_width = Some(width);
+                self.window.set_review_panel_width(Some(width));
+                self.apply_layout();
+            }
+            return Some(CursorIcon::ColResize);
+        }
+        self.review_cursor(x, y)
     }
 
     /// The wheel over the panel scrolls it. Returns true when the pointer is over it.
@@ -255,14 +291,12 @@ impl App {
             return None;
         }
         let layout = self.review_layout()?;
-        if !layout.panel.contains(x, y) {
-            return None;
-        }
         let gutter = self.review.gutter_cols();
         let top = self.review.visible_top(layout.page_rows());
         let hit = layout.hit(x, y, top, self.review.rows().len(), gutter);
         Some(match hit {
             PanelHit::Outside => return None,
+            PanelHit::Divider => CursorIcon::ColResize,
             PanelHit::Close | PanelHit::Refresh | PanelHit::Commit => CursorIcon::Pointer,
             PanelHit::Row { gutter: true, .. } => CursorIcon::Pointer,
             _ => CursorIcon::Default,
@@ -377,7 +411,7 @@ impl App {
 
     /// Type `text` into pane `id` as a paste, without a newline: nothing runs until the user
     /// presses Enter there.
-    fn insert_text(&mut self, id: PaneId, text: &str) {
+    pub(super) fn insert_text(&mut self, id: PaneId, text: &str) {
         let bracketed = self.mode_of(id).contains(TermMode::BRACKETED_PASTE);
         let bytes = encode_insert(text, bracketed);
         self.send_input(id, &bytes);

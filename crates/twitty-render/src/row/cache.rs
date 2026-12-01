@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use alacritty_terminal::index::Side;
+use twitty_core::vt::Side;
 
 use super::CachedRow;
 use crate::metrics::CellMetrics;

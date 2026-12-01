@@ -270,7 +270,7 @@ impl BlockList {
                     last.command.get_or_insert_with(|| text.clone());
                 }
             }
-            Signal::Cwd(_) | Signal::Notify { .. } => {}
+            Signal::Cwd(_) | Signal::Notify { .. } | Signal::Progress { .. } => {}
         }
     }
 

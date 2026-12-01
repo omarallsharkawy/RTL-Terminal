@@ -5,6 +5,7 @@
 pub mod blocks;
 pub mod boxdraw;
 pub mod color;
+pub mod graphics;
 pub mod language;
 pub mod layout;
 pub mod links;
@@ -18,5 +19,6 @@ pub mod shell_integration;
 pub mod style;
 pub mod terminal;
 pub mod text;
+pub mod vt;
 #[doc(hidden)]
 pub mod warnings;

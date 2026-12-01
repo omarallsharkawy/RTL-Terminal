@@ -19,7 +19,7 @@ use std::time::{Instant, SystemTime};
 use twitty_core::en;
 use twitty_core::language::fill;
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::{KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -56,6 +56,8 @@ pub(super) struct OpenPalette {
     rename_tab: Option<u64>,
     /// Results of searching every pane (search mode).
     search: SearchAll,
+    /// Accumulated fractional wheel deltas for smooth mouse/trackpad scrolling.
+    scroll_steps: crate::input::mouse::StepAccumulator,
 }
 
 struct PendingTrust {
@@ -246,6 +248,7 @@ impl App {
                 .map(|tab| tab.id)
                 .filter(|_| mode == PaletteMode::RenameTab),
             search: SearchAll::default(),
+            scroll_steps: Default::default(),
         });
         self.sync_palette();
     }
@@ -791,6 +794,61 @@ impl App {
             },
         }
         false
+    }
+
+    /// Scroll the open palette list with the mouse wheel or trackpad (`lines > 0` up, `< 0` down).
+    pub(super) fn on_palette_wheel(&mut self, lines: f64) {
+        let Some(open) = self.palette.as_mut() else {
+            return;
+        };
+        // Each wheel notch (~3 lines) moves 2 rows; trackpad deltas accumulate smoothly.
+        let steps = open.scroll_steps.add(lines / 1.5);
+        if steps == 0 {
+            return;
+        }
+        let delta = -(steps as isize);
+        if let Some(pending) = open.pending_trust.as_mut() {
+            let cmd_count = open.workflows.project().map_or(0, |p| p.commands.len());
+            if cmd_count > 0 {
+                let max = (cmd_count - 1) as isize;
+                let next = (pending.confirm.scroll as isize + delta).clamp(0, max) as usize;
+                if next != pending.confirm.scroll {
+                    pending.confirm.scroll = next;
+                    self.sync_palette();
+                }
+            }
+            return;
+        }
+        let len = match open.state.mode {
+            PaletteMode::Commands => matches(&open.entries, &open.state.query).len(),
+            PaletteMode::Notifications => {
+                let list = self.notification_history.newest_first();
+                matches(&list, &open.state.query).len()
+            }
+            PaletteMode::CloseOtherPanes => 2,
+            PaletteMode::Search => open.search.hits().len(),
+            PaletteMode::Projects => matches(self.projects.items(), &open.state.query).len(),
+            PaletteMode::OpenLayout | PaletteMode::DeleteLayout => {
+                matches(self.layouts.layouts(), &open.state.query).len()
+            }
+            PaletteMode::LaunchAgent => {
+                let entries = launch_agent_entries_for(&self.agent_panel.state);
+                matches(&entries, &open.state.query).len()
+            }
+            PaletteMode::Ssh => {
+                let entries = ssh_palette_entries_for(
+                    &self.recent_ssh,
+                    &self.ssh_hosts,
+                    &open.state.query,
+                    self.window.ui_language(),
+                );
+                matches(&entries, &open.state.query).len()
+            }
+            PaletteMode::RenameTab | PaletteMode::SaveLayout | PaletteMode::WorkflowParams => 0,
+        };
+        if open.state.scroll_by(len, delta) {
+            self.sync_palette();
+        }
     }
 
     /// A mouse press while the palette is open. Clicking outside closes the palette and consumes

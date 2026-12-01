@@ -270,7 +270,10 @@ fn toolbar_hit_tests_and_meta_labels() {
     let tb2 = cards2[1].toolbar.expect("hovered block 2 gets toolbar");
     for (btn, rect, enabled) in tb2.buttons {
         let (x, y) = center(rect);
-        let expected_enabled = matches!(btn, BlockButton::CopyOutput | BlockButton::AskAgent);
+        let expected_enabled = matches!(
+            btn,
+            BlockButton::Bookmark | BlockButton::CopyOutput | BlockButton::AskAgent
+        );
         assert_eq!(enabled, expected_enabled, "{btn:?}");
         assert_eq!(
             hit_test_cards(pane_rect, m, 10, &decor, None, (x, y), UiLanguage::English),
@@ -482,6 +485,9 @@ fn cmux_pane_commands_shortcuts_flash_and_zoom_indicator() {
             diff: None,
             unread: 0,
             sidebar_visible: false,
+            agent_open: false,
+            composer_open: false,
+            active_cli: None,
             hover: None,
             panes: &panes,
             tabs: &[],

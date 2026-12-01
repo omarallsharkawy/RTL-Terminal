@@ -1,7 +1,6 @@
 //! One shell session: its terminal, PTY and the UI state that belongs to it alone.
 
-use alacritty_terminal::index::Side;
-use alacritty_terminal::term::TermMode;
+use crate::vt::{Side, TermMode};
 
 use crate::blocks::BlockList;
 use crate::input::mouse::{ClickCounter, StepAccumulator};

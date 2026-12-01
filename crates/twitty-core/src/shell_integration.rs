@@ -39,6 +39,26 @@ pub enum Signal {
     Mark(MarkKind),
     /// OSC 633;E: the command line about to run, as the shell reports it.
     CommandLine(String),
+    /// `OSC 9;4;STATE[;PERCENT]`: ConEmu / Ghostty / Kitty / Windows Terminal progress signal.
+    Progress {
+        state: ProgressState,
+        percent: Option<u8>,
+    },
+}
+
+/// Progress indicator state carried by `OSC 9;4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressState {
+    /// `0`: clear / hide progress indicator.
+    Hidden,
+    /// `1`: normal progress (`0..=100`).
+    Normal,
+    /// `2`: error progress (`0..=100`).
+    Error,
+    /// `3`: indeterminate / pulsing activity.
+    Indeterminate,
+    /// `4`: paused progress (`0..=100`).
+    Pause,
 }
 
 /// Command boundaries in the FinalTerm / OSC 133 model:
@@ -96,15 +116,40 @@ fn parse_cwd(rest: &[u8]) -> Option<Signal> {
     Some(Signal::Cwd(path))
 }
 
-/// OSC 9 is a notification (iTerm2, Windows Terminal), except ConEmu's numbered commands
-/// (`9;4;…` progress, `9;1;…` sleep and so on), which are not.
+/// OSC 9 is a notification (iTerm2, Windows Terminal), except ConEmu's numbered commands:
+/// `9;4;STATE[;PERCENT]` is parsed as a progress signal, while other numbered commands
+/// (`9;1;…` sleep and so on) are ignored.
 fn parse_osc9(rest: &[u8]) -> Option<Signal> {
     let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
     if digits > 0 && matches!(rest.get(digits), None | Some(b';')) {
+        if &rest[..digits] == b"4" {
+            let tail = rest.get(digits + 1..).unwrap_or_default();
+            return parse_osc9_progress(tail);
+        }
         return None;
     }
     let body = clean_text(&String::from_utf8_lossy(rest), MAX_NOTIFY_CHARS);
     (!body.is_empty()).then_some(Signal::Notify { title: None, body })
+}
+
+fn parse_osc9_progress(tail: &[u8]) -> Option<Signal> {
+    let text = std::str::from_utf8(tail).ok()?;
+    let mut parts = text.split(';');
+    let state = match parts.next()?.trim() {
+        "0" => ProgressState::Hidden,
+        "1" => ProgressState::Normal,
+        "2" => ProgressState::Error,
+        "3" => ProgressState::Indeterminate,
+        "4" => ProgressState::Pause,
+        _ => return None,
+    };
+    let percent = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u16>().ok())
+        .map(|n| n.min(100) as u8);
+    Some(Signal::Progress { state, percent })
 }
 
 /// `777;notify;TITLE;BODY` (rxvt, used by many agents). The body may contain `;`.

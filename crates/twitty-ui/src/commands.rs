@@ -74,6 +74,7 @@ commands! {
     "focus.up", en!("Focus pane above"), Some("Alt+Up") => InputAction::Focus(FocusDir::Up);
     "focus.down", en!("Focus pane below"), Some("Alt+Down") => InputAction::Focus(FocusDir::Down);
     "sidebar.toggle", en!("Toggle sidebar"), Some("Ctrl+Shift+B") => InputAction::ToggleSidebar;
+    "panels.toggle", en!("Toggle all side panels"), Some("Ctrl+Alt+B") => InputAction::ToggleSidePanels;
     "attention.next", en!("Go to next notification"), Some("Ctrl+Shift+U") => InputAction::NextAttention;
     "notifications.list", en!("Notifications"), Some("Ctrl+Shift+I") => InputAction::NotificationList;
     "notifications.jump-unread", en!("Jump to newest unread notification"), Some("Ctrl+Shift+J") => InputAction::JumpUnread;

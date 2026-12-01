@@ -13,7 +13,7 @@ pub mod session;
 
 pub use memory::remember_fact;
 pub use twitty_ai::agent;
-pub use twitty_core::{color, layout, links, pty, redact, shell_integration, terminal};
+pub use twitty_core::{color, layout, links, pty, redact, shell_integration, terminal, vt};
 pub use twitty_remote as remote;
 pub use twitty_ui::{
     ai, blocks, commands, composer, config, input, ports, projects, review, sidebar, ui, workflows,

@@ -229,24 +229,16 @@ pub fn run_command_blocking(
     max_output_bytes: usize,
     cancel: &AiCancel,
 ) -> Result<String, AiError> {
-    run_isolated(argv, timeout, max_output_bytes, cancel, false, None)
+    run_isolated(argv, timeout, max_output_bytes, cancel, false, None, None)
 }
 
-pub(crate) fn run_agent_command_blocking(
+pub(crate) fn run_agent_command_streaming(
     argv: &[String],
+    stdin_payload: Option<&[u8]>,
     timeout: Duration,
     max_output_bytes: usize,
     cancel: &AiCancel,
-) -> Result<String, AiError> {
-    run_isolated(argv, timeout, max_output_bytes, cancel, true, None)
-}
-
-pub(crate) fn run_agent_command_with_stdin(
-    argv: &[String],
-    stdin_payload: &[u8],
-    timeout: Duration,
-    max_output_bytes: usize,
-    cancel: &AiCancel,
+    on_preview: &mut dyn FnMut(&str),
 ) -> Result<String, AiError> {
     run_isolated(
         argv,
@@ -254,7 +246,8 @@ pub(crate) fn run_agent_command_with_stdin(
         max_output_bytes,
         cancel,
         true,
-        Some(stdin_payload),
+        stdin_payload,
+        Some(on_preview),
     )
 }
 
@@ -265,6 +258,7 @@ fn run_isolated(
     cancel: &AiCancel,
     strip_credentials: bool,
     stdin_payload: Option<&[u8]>,
+    mut on_preview: Option<&mut dyn FnMut(&str)>,
 ) -> Result<String, AiError> {
     if cancel.is_cancelled() {
         return Err(AiError::Cancelled);
@@ -351,12 +345,19 @@ fn run_isolated(
             });
     }
 
+    let (chunk_tx, chunk_rx) = if on_preview.is_some() {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     let stdout_thread = {
         let overflow = overflow.clone();
         thread::Builder::new()
             .name("twitty-ai-stdout".into())
             .spawn(move || {
-                let (bytes, truncated) = read_bounded(stdout_pipe, max_output_bytes);
+                let (bytes, truncated) =
+                    read_bounded_streaming(stdout_pipe, max_output_bytes, chunk_tx);
                 if truncated {
                     overflow.store(true, Ordering::SeqCst);
                 }
@@ -370,8 +371,20 @@ fn run_isolated(
         .spawn(move || read_bounded_and_drain(stderr_pipe, MAX_AI_STDERR_BYTES))
         .map_err(|e| AiError::SpawnFailed(e.to_string()))?;
 
+    let mut preview_bytes = Vec::new();
     let start = Instant::now();
     let outcome = loop {
+        if let (Some(rx), Some(cb)) = (&chunk_rx, on_preview.as_deref_mut()) {
+            let mut grew = false;
+            while let Ok(chunk) = rx.try_recv() {
+                preview_bytes.extend_from_slice(&chunk);
+                grew = true;
+            }
+            if grew {
+                let text = String::from_utf8_lossy(&preview_bytes);
+                cb(&text);
+            }
+        }
         if cancel.is_cancelled() {
             drop(guard);
             break WatchOutcome::Cancelled;
@@ -435,11 +448,36 @@ fn run_isolated(
     Ok(text)
 }
 
-fn read_bounded(reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
+fn read_bounded_streaming(
+    mut reader: impl Read,
+    limit: usize,
+    chunk_tx: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
-    let _ = reader.take(limit as u64 + 1).read_to_end(&mut out);
-    let truncated = out.len() > limit;
-    out.truncate(limit);
+    let mut buf = [0u8; 4096];
+    let mut truncated = false;
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(out.len());
+        if n > remaining {
+            if remaining > 0 {
+                let slice = &buf[..remaining];
+                out.extend_from_slice(slice);
+                if let Some(tx) = &chunk_tx {
+                    let _ = tx.send(slice.to_vec());
+                }
+            }
+            truncated = true;
+            break;
+        }
+        let slice = &buf[..n];
+        out.extend_from_slice(slice);
+        if let Some(tx) = &chunk_tx {
+            let _ = tx.send(slice.to_vec());
+        }
+    }
     (out, truncated)
 }
 

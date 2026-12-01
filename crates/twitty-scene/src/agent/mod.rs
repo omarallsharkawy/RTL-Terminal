@@ -109,9 +109,25 @@ impl AgentDrawer<'_, '_> {
             return;
         }
 
-        // Panel background + inner divider hairline.
+        // Panel background + inner divider hairline (highlights in accent on hover).
         self.rect_fill(l.panel, 0.0, s.bg0, None);
-        self.rect_fill(l.border_line, 0.0, s.border, None);
+        let divider_hot = self.view.hover == AgentPanelHit::Divider;
+        if divider_hot {
+            let glow_w = s.px(2.0).max(l.border_line.w);
+            let glow_x = if self.view.dock_left {
+                l.panel.right() - glow_w
+            } else {
+                l.panel.x
+            };
+            self.rect_fill(
+                Rect::new(glow_x, l.panel.y, glow_w, l.panel.h),
+                0.0,
+                s.accent,
+                None,
+            );
+        } else {
+            self.rect_fill(l.border_line, 0.0, s.border, None);
+        }
 
         self.draw_header();
         self.draw_body();
@@ -211,7 +227,7 @@ impl AgentDrawer<'_, '_> {
                 .as_deref()
                 .or_else(|| self.view.available_clis.first().map(String::as_str))
                 .unwrap_or("cli");
-            let label = format!("{name} ⇄");
+            let label = format!("{name} ▾");
             self.rect_fill(
                 pill,
                 RADIUS_6,
@@ -262,6 +278,46 @@ impl AgentDrawer<'_, '_> {
                 UiAlign::Center,
                 s.danger,
                 None,
+            );
+        }
+
+        // New chat (`+`) button.
+        if let Some(btn) = l.new_session_button {
+            let hot = self.view.hover == AgentPanelHit::NewSession;
+            if hot {
+                self.rect_fill(btn, RADIUS_6, s.bg3, None);
+            }
+            let side = s.px(14.0).min(btn.w).min(btn.h);
+            let icon_rect = Rect::new(
+                btn.x + (btn.w - side) * 0.5,
+                btn.y + (btn.h - side) * 0.5,
+                side,
+                side,
+            );
+            Icon::Plus.draw(
+                icon_rect,
+                self.ctx.color(if hot { s.text } else { s.text_dim }),
+                &mut self.scene.shapes,
+            );
+        }
+
+        // Flip dock side (`⇄`) button.
+        if let Some(btn) = l.flip_side_button {
+            let hot = self.view.hover == AgentPanelHit::FlipSide;
+            if hot {
+                self.rect_fill(btn, RADIUS_6, s.bg3, None);
+            }
+            let side = s.px(14.0).min(btn.w).min(btn.h);
+            let icon_rect = Rect::new(
+                btn.x + (btn.w - side) * 0.5,
+                btn.y + (btn.h - side) * 0.5,
+                side,
+                side,
+            );
+            Icon::FlipSide.draw(
+                icon_rect,
+                self.ctx.color(if hot { s.text } else { s.text_dim }),
+                &mut self.scene.shapes,
             );
         }
 
@@ -519,19 +575,51 @@ impl AgentDrawer<'_, '_> {
             } else {
                 raw.to_owned()
             };
+            let caret_col = (focused && line_idx == caret_line)
+                .then(|| display[..caret_byte.min(display.len())].chars().count());
+            let row_cursor =
+                caret_col.map(|col| twitty_render::row::RowCursor { col, block: false });
             let line_data = text_line(&display, rgb8(s.text));
-            let row = Rc::new(self.ctx.build_row(line_data.hash, &line_data, None));
+            // Always shape editor lines without terminal-grid right-alignment, then apply
+            // box-relative RTL right-alignment below so Arabic starts on the right edge of the box.
+            let segments = self
+                .ctx
+                .shaper()
+                .build_row_with_options(&line_data, row_cursor, false, false);
+            let row = Rc::new(twitty_render::row::CachedRow::new(
+                line_data.hash,
+                &line_data,
+                segments,
+                Vec::new(),
+                self.ctx.metrics.char_width,
+            ));
+
+            let row_width = row
+                .segments
+                .iter()
+                .flat_map(|seg| {
+                    seg.buffer
+                        .layout_runs()
+                        .flat_map(move |run| run.glyphs.iter().map(move |g| seg.seg_x + g.x + g.w))
+                })
+                .fold(0.0_f32, f32::max);
+            let line_rtl = twitty_ui::ui::agent_panel::paragraph_is_rtl(&display);
+            let text_left = if line_rtl && row_width < text_w {
+                (rect.right() - pad_x - row_width).max(rect.x + pad_x)
+            } else {
+                rect.x + pad_x
+            };
 
             if focused && self.view.cursor_blink_on && line_idx == caret_line {
-                let col = display[..caret_byte.min(display.len())].chars().count();
-                let (anchor_x, _) = row.cursor_anchor(col, self.ctx.metrics.char_width);
-                let cx = rect.x + pad_x + anchor_x;
-                let caret_r = Rect::new(
-                    cx,
-                    y + s.px(1.0),
-                    s.px(1.5).max(1.0),
-                    (lh - s.px(2.0)).max(2.0),
-                );
+                let col = caret_col.unwrap_or(0);
+                let (anchor_x, extends_left) = row.cursor_anchor(col, self.ctx.metrics.char_width);
+                let caret_w = s.px(1.5).max(1.0);
+                let cx = if extends_left {
+                    (text_left + anchor_x - caret_w).max(rect.x + pad_x)
+                } else {
+                    text_left + anchor_x
+                };
+                let caret_r = Rect::new(cx, y + s.px(1.0), caret_w, (lh - s.px(2.0)).max(2.0));
                 if caret_r.x >= rect.x && caret_r.right() <= rect.right() {
                     self.rect_fill(caret_r, 0.0, s.accent, None);
                 }
@@ -540,7 +628,7 @@ impl AgentDrawer<'_, '_> {
             if !display.is_empty() && text_w > 0.0 {
                 self.scene.texts.push(AgentText {
                     row,
-                    left: rect.x + pad_x,
+                    left: text_left,
                     top: y,
                     bounds: clip,
                 });

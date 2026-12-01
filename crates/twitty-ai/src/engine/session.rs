@@ -259,6 +259,7 @@ impl Session {
         let mut request = ProviderRequest {
             kind: self.provider.kind.clone(),
             model: self.provider.model.clone(),
+            openai_base_url: config.openai_base_url.clone(),
             system: self.system.clone(),
             messages: self.history.clone(),
             tools: tools::schema(),

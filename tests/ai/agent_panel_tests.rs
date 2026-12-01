@@ -181,38 +181,38 @@ fn docking_geometry_respects_38_percent_min_max_50_percent_and_arabic_mirroring(
     assert_eq!(panel_ar.w, 456.0);
     assert_eq!(term_ar.x, panel_ar.right());
 
-    // Very wide window caps at 560 logical px.
+    // Very wide window caps at MAX_PANEL_PX.
     let wide = Rect::new(0.0, 36.0, 2000.0, 900.0);
     let (_, panel_wide) = split_agent_content(wide, 1.0, None, UiLanguage::English);
     assert_eq!(panel_wide.unwrap().w, MAX_PANEL_PX);
 
-    // Narrow window keeps terminal >= 50% wide.
+    // Narrow window keeps terminal >= 35% wide (MAX_TAB_SHARE = 0.65).
     let narrow = Rect::new(0.0, 36.0, 620.0, 600.0);
     let (term_narrow, panel_narrow) = split_agent_content(narrow, 1.0, None, UiLanguage::English);
-    let panel_narrow = panel_narrow.expect("panel fits at 310px");
-    assert_eq!(panel_narrow.w, 310.0);
-    assert!(term_narrow.w >= narrow.w * 0.5);
+    let panel_narrow = panel_narrow.expect("panel fits at 280px");
+    assert_eq!(panel_narrow.w, MIN_PANEL_PX);
+    assert!(term_narrow.w >= narrow.w * 0.35);
 
     // Very narrow window: the panel still opens at its usable minimum; the terminal shrinks.
     let tight = Rect::new(0.0, 36.0, 420.0, 600.0);
     let (term_tight, panel_tight) = split_agent_content(tight, 1.0, None, UiLanguage::English);
     assert_eq!(
         panel_tight.expect("panel opens on a narrow window").w,
-        240.0
+        273.0
     );
-    assert_eq!(term_tight.w, 180.0);
-    let tiny = Rect::new(0.0, 36.0, 380.0, 600.0);
+    assert_eq!(term_tight.w, 147.0);
+    let tiny = Rect::new(0.0, 36.0, 360.0, 600.0);
     assert!(split_agent_content(tiny, 1.0, None, UiLanguage::English)
         .1
         .is_none());
 
     // 1.5x scale factor scales min/max cleanly.
     let hidpi = Rect::new(0.0, 54.0, 1800.0, 1000.0);
-    let (_, panel_hi) = split_agent_content(hidpi, 1.5, Some(300.0), UiLanguage::English);
+    let (_, panel_hi) = split_agent_content(hidpi, 1.5, Some(220.0), UiLanguage::English);
     assert_eq!(panel_hi.unwrap().w, (MIN_PANEL_PX * 1.5).round());
 
     // Divider drag clamps cleanly in both directions.
-    let dragged_en = width_from_divider_drag(tab, 500.0, 1.0, UiLanguage::English);
+    let dragged_en = width_from_divider_drag(tab, 200.0, 1.0, UiLanguage::English);
     assert_eq!(dragged_en, MAX_PANEL_PX);
     let dragged_ar = width_from_divider_drag(tab, 420.0, 1.0, UiLanguage::Arabic);
     assert_eq!(dragged_ar, 420.0);
@@ -468,7 +468,12 @@ fn scripted_engine_drives_full_approval_edit_deny_and_result_lifecycle() {
         panel.apply_event(ev);
     }
     assert!(!panel.is_running());
-    assert_eq!(panel.steps().len(), 5);
+    // 1 immediate local UserMessage bubble + 5 engine steps.
+    assert_eq!(panel.steps().len(), 6);
+    assert!(matches!(
+        panel.steps()[0].step.kind,
+        twitty_ai::engine::model::StepKind::UserMessage { .. }
+    ));
 
     // Attach block link to CommandResult and test "Open block" button.
     panel.attach_block_link(SessionId(1), StepId(4), PaneId(7), 99);
@@ -784,6 +789,9 @@ fn agent_panel_clips_underlying_terminal_text_and_draws_needs_input_pane_header(
             diff: None,
             unread: 0,
             sidebar_visible: false,
+            agent_open: true,
+            composer_open: false,
+            active_cli: None,
             hover: None,
             hover_tab: None,
             language: lang,

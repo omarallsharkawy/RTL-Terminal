@@ -24,8 +24,11 @@ use twitty_store::SecretStore;
 pub use config::{
     estimated_cost_micros, EngineConfig, ModelRates, ProviderModels, DEFAULT_OLLAMA_URL,
 };
+pub use journal::{list_recent_journals, load_journal_records, JournalSummary};
 pub use model::AgentHandle;
-pub use provider::{Provider, ProviderError, ProviderRequest, ProviderTurn};
+pub use provider::{
+    complete_one_shot, test_connection, Provider, ProviderError, ProviderRequest, ProviderTurn,
+};
 
 use model::{AgentCommand, AgentEvent, FinishReason, SessionId};
 use provider::BuiltInProvider;

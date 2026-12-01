@@ -28,8 +28,51 @@ impl ReplayBuffer {
     pub fn push(&mut self, bytes: &[u8]) {
         let bytes = &bytes[bytes.len().saturating_sub(REPLAY_LIMIT)..];
         let discard = (self.0.len() + bytes.len()).saturating_sub(REPLAY_LIMIT);
-        self.0.drain(..discard);
+        let mut had_open_esc = false;
+        if discard > 0 {
+            let drained = discard.min(self.0.len());
+            let mut esc_open = false;
+            let mut in_csi = false;
+            for b in self.0.drain(..drained) {
+                if b == 0x1b {
+                    esc_open = true;
+                    in_csi = false;
+                } else if esc_open {
+                    if !in_csi && b == b'[' {
+                        in_csi = true;
+                    } else if in_csi {
+                        if (0x40..=0x7E).contains(&b) {
+                            esc_open = false;
+                            in_csi = false;
+                        }
+                    } else if b == 0x07 || (0x30..=0x7E).contains(&b) {
+                        esc_open = false;
+                    }
+                }
+            }
+            had_open_esc = esc_open;
+        }
         self.0.extend(bytes);
+        if discard > 0 {
+            // Skip any orphaned CSI/escape tail left over from a split sequence.
+            if had_open_esc {
+                let mut skipped = 0usize;
+                while let Some(&b) = self.0.front() {
+                    if skipped >= 256 || b == 0x1b || b == b'\n' || b == b'\r' {
+                        break;
+                    }
+                    self.0.pop_front();
+                    skipped += 1;
+                    if (0x40..=0x7E).contains(&b) || b == 0x07 {
+                        break;
+                    }
+                }
+            }
+            // Never start replay on a mid-UTF-8 continuation byte (10xxxxxx).
+            while self.0.front().is_some_and(|&b| (b & 0xC0) == 0x80) {
+                self.0.pop_front();
+            }
+        }
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
@@ -349,4 +392,29 @@ fn send_output(
         stream.write_all(&[EXIT, code])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_buffer_aligns_utf8_and_escape_boundaries() {
+        let mut buf = ReplayBuffer::default();
+        // Fill almost to REPLAY_LIMIT so the next write forces truncation right inside an
+        // Arabic UTF-8 sequence and an ANSI CSI sequence.
+        let filler = vec![b'a'; REPLAY_LIMIT - 4];
+        buf.push(&filler);
+        buf.push("\x1b[38;2;255;0;0m\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}".as_bytes());
+        let snap = buf.snapshot();
+        assert!(
+            !snap.is_empty() && (snap[0] & 0xC0) != 0x80,
+            "replay must never start on a UTF-8 continuation byte"
+        );
+        let decoded = std::str::from_utf8(&snap);
+        assert!(decoded.is_ok(), "replay tail should remain valid UTF-8");
+        assert!(decoded
+            .unwrap()
+            .contains("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}"));
+    }
 }

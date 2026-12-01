@@ -75,6 +75,8 @@ pub enum SettingId {
     TopBar,
     PaneHeaders,
     BlockCards,
+    FontLigatures,
+    RtlAlign,
     ReduceMotion,
     ColorBackground,
     ColorForeground,
@@ -92,6 +94,7 @@ pub enum SettingId {
     AgentCommand,
     ComposerMode,
     ProjectRoots,
+    ScrollbackLines,
     // AI
     ProjectMemory,
     BuiltInAi,
@@ -155,7 +158,7 @@ impl SettingId {
 /// names its config field here, so nothing else needs to list it.
 pub static SETTINGS: [SettingDescriptor; SETTING_COUNT] = TABLE;
 
-const SETTING_COUNT: usize = 34;
+const SETTING_COUNT: usize = 37;
 
 const TABLE: [SettingDescriptor; SETTING_COUNT] = [
     SettingDescriptor {
@@ -296,6 +299,25 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
             get: |c| c.block_cards,
             slot: |c| &mut c.block_cards,
         }),
+    },
+    SettingDescriptor {
+        id: SettingId::FontLigatures,
+        section: SettingsSection::Appearance,
+        config_key: Some("font_ligatures"),
+        label: en!("Font ligatures"),
+        note: None,
+        kind: ControlKind::Toggle(Flag {
+            get: |c| c.font_ligatures,
+            slot: |c| &mut c.font_ligatures,
+        }),
+    },
+    SettingDescriptor {
+        id: SettingId::RtlAlign,
+        section: SettingsSection::Appearance,
+        config_key: Some("rtl_align"),
+        label: en!("Arabic alignment"),
+        note: None,
+        kind: ControlKind::Segmented(RTL_ALIGN_OPTIONS),
     },
     SettingDescriptor {
         id: SettingId::ReduceMotion,
@@ -464,6 +486,19 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
         kind: ControlKind::TextField {
             placeholder: "~/Projects, ~/src",
         },
+    },
+    SettingDescriptor {
+        id: SettingId::ScrollbackLines,
+        section: SettingsSection::Behaviour,
+        config_key: Some("scrollback_lines"),
+        label: en!("Scrollback lines"),
+        note: Some(en!("Applies to new shells")),
+        kind: ControlKind::Slider(SliderSpec {
+            min: twitty_core::terminal::MIN_SCROLLBACK_LINES as f32,
+            max: twitty_core::terminal::MAX_SCROLLBACK_LINES as f32,
+            step: 1000.0,
+            unit: SliderUnit::Lines,
+        }),
     },
     SettingDescriptor {
         id: SettingId::ProjectMemory,
@@ -637,6 +672,21 @@ pub const CURSOR_STYLE_OPTIONS: &[SegmentedOption] = &[
     },
 ];
 
+pub const RTL_ALIGN_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "auto",
+        label: en!("Auto"),
+    },
+    SegmentedOption {
+        value: "primary",
+        label: en!("Primary only"),
+    },
+    SegmentedOption {
+        value: "left",
+        label: en!("Left"),
+    },
+];
+
 pub const SIDEBAR_POSITION_OPTIONS: &[SegmentedOption] = &[
     SegmentedOption {
         value: "left",
@@ -696,6 +746,7 @@ pub enum SliderUnit {
     Percent,
     Pixels,
     Seconds,
+    Lines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -719,6 +770,7 @@ impl SliderSpec {
             SliderUnit::Percent => format!("{}%", (value * 100.0).round() as i32),
             SliderUnit::Pixels => format!("{} px", value.round() as i32),
             SliderUnit::Seconds => format!("{} s", value.round() as i32),
+            SliderUnit::Lines => format!("{}k", (value / 1000.0).round() as i32),
         }
     }
 

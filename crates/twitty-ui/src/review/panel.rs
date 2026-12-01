@@ -809,7 +809,7 @@ impl ReviewPanel {
                 PanelCmd::Refresh
             }
             PanelHit::Commit => PanelCmd::Commit,
-            PanelHit::Inside => {
+            PanelHit::Inside | PanelHit::Divider => {
                 self.focused = true;
                 PanelCmd::Redraw
             }

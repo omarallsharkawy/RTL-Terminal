@@ -13,6 +13,7 @@ alacritty_terminal.workspace = true
 anyhow.workspace = true
 cosmic_text.workspace = true
 memchr.workspace = true
+png.workspace = true
 portable-pty.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

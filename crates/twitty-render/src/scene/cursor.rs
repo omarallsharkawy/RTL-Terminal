@@ -1,7 +1,6 @@
 //! The terminal cursor: its shape, where it goes and its quads.
 
-use alacritty_terminal::term::cell::Flags as CellFlags;
-use alacritty_terminal::vte::ansi::CursorShape;
+use twitty_core::vt::{CellFlags, CursorShape};
 
 use super::boxdraw::try_render_box_or_block;
 use crate::metrics::CellMetrics;

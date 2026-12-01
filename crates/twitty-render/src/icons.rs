@@ -32,6 +32,10 @@ pub enum Icon {
     Project,
     Layout,
     Broadcast,
+    Bookmark,
+    SidebarPanel,
+    Settings,
+    FlipSide,
 }
 
 impl Icon {
@@ -44,6 +48,9 @@ impl Icon {
             "layout.save" | "layout.open" | "layout.delete" => Some(Self::Layout),
             "input.broadcast" => Some(Self::Broadcast),
             "ssh.connect" => Some(Self::Terminal),
+            "block.toggle-bookmark" | "block.next-bookmark" => Some(Self::Bookmark),
+            "settings.open" => Some(Self::Settings),
+            "sidebar.toggle" | "panels.toggle" => Some(Self::SidebarPanel),
             _ => None,
         }
     }
@@ -279,6 +286,51 @@ impl Icon {
                     ],
                 );
                 icon.stroke(out, [8.0, 11.1], [8.0, 11.1]);
+            }
+            Self::Bookmark => {
+                line(
+                    out,
+                    &[
+                        [4.5, 2.8],
+                        [11.5, 2.8],
+                        [11.5, 13.2],
+                        [8.0, 10.2],
+                        [4.5, 13.2],
+                        [4.5, 2.8],
+                    ],
+                );
+            }
+            Self::SidebarPanel => {
+                // Antigravity/VSCode-style panel toggle: rounded frame + vertical sidebar divider.
+                icon.outline(out, [2.2, 2.8, 11.6, 10.4], 2.2);
+                icon.stroke(out, [6.0, 3.6], [6.0, 12.4]);
+            }
+            Self::Settings => {
+                // Clean geometric gear: central ring + 8 short radial teeth.
+                icon.outline(out, [5.4, 5.4, 5.2, 5.2], 2.6);
+                for (dx, dy) in [
+                    (0.0_f32, -1.0_f32),
+                    (0.0, 1.0),
+                    (-1.0, 0.0),
+                    (1.0, 0.0),
+                    (0.707, -0.707),
+                    (-0.707, -0.707),
+                    (0.707, 0.707),
+                    (-0.707, 0.707),
+                ] {
+                    icon.stroke(
+                        out,
+                        [8.0 + dx * 3.8, 8.0 + dy * 3.8],
+                        [8.0 + dx * 5.6, 8.0 + dy * 5.6],
+                    );
+                }
+            }
+            Self::FlipSide => {
+                // Horizontal swap arrows (⇄) for docking panel Left ↔ Right.
+                icon.stroke(out, [3.0, 5.5], [12.5, 5.5]);
+                line(out, &[[10.2, 3.3], [12.6, 5.5], [10.2, 7.7]]);
+                icon.stroke(out, [13.0, 10.5], [3.5, 10.5]);
+                line(out, &[[5.8, 8.3], [3.4, 10.5], [5.8, 12.7]]);
             }
         }
     }

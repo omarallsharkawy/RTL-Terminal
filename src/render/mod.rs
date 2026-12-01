@@ -25,7 +25,7 @@ pub use style::{cell_colors, Quad};
 pub use text::segment::CachedSegment;
 pub use text::shaper::{measure_char_width, RowShaper};
 
-use alacritty_terminal::index::Side;
+use crate::vt::Side;
 use cosmic_text::FontSystem;
 use std::sync::Arc;
 use winit::window::Window;
@@ -118,6 +118,8 @@ pub(crate) struct Renderer {
     settings_view: Option<SettingsView>,
     /// The project memory overlay, while it is open.
     memory_view: Option<MemoryView>,
+    /// Inline Kitty Graphics placements collected for the current frame.
+    pane_images: Vec<twitty_render::ImageDraw>,
     /// The first-run welcome wizard, while it is open.
     welcome_view: Option<WelcomeView>,
     /// The code review panel, while it is open.
@@ -194,6 +196,7 @@ impl Renderer {
             block_cards: true,
             block_hover: None,
             block_fades: BlockFades::default(),
+            pane_images: Vec::new(),
         };
         renderer.update_metrics();
         Ok(renderer)
@@ -464,6 +467,20 @@ impl Renderer {
 
     pub(crate) fn set_opacity(&mut self, opacity: f32) {
         self.opacity = opacity.clamp(0.2, 1.0);
+    }
+
+    pub(crate) fn set_font_ligatures(&mut self, enabled: bool) {
+        twitty_core::text::shaper::set_font_ligatures(enabled);
+        self.row_cache.clear();
+    }
+
+    pub(crate) fn set_rtl_align_mode(&mut self, mode: twitty_core::text::shaper::RtlAlignMode) {
+        twitty_core::text::shaper::set_rtl_align_mode(mode);
+        self.row_cache.clear();
+    }
+
+    pub(crate) fn set_pane_images(&mut self, images: Vec<twitty_render::ImageDraw>) {
+        self.pane_images = images;
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -741,6 +758,7 @@ impl Renderer {
         }
         let text_layers = frame.text_layers(panes, &self.row_cache, &self.ime);
         let draw_start = acquire.map(|_| Instant::now());
+        self.gpu.prepare_images(&self.pane_images);
         self.gpu.draw_layered(
             surface_texture,
             (&frame.quads, &frame.shapes),

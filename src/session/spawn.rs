@@ -32,6 +32,8 @@ pub(crate) struct ShellFactory<'a> {
     proxy: &'a EventLoopProxy<AppEvent>,
     /// Blink the cursor when the program has not chosen a style.
     cursor_blink: bool,
+    /// Number of scrollback history lines kept by each spawned terminal.
+    scrollback_lines: usize,
     /// Program to run instead of the shell, and extra environment, for the next spawn.
     pub options: SpawnOptions,
     /// Load Twitty's shell integration into bash, zsh and fish (`shell_setup`).
@@ -52,6 +54,7 @@ impl<'a> ShellFactory<'a> {
         Self {
             proxy,
             cursor_blink,
+            scrollback_lines: crate::terminal::SCROLLBACK_LINES,
             options: SpawnOptions::default(),
             shell_integration: false,
             control_socket: None,
@@ -60,6 +63,12 @@ impl<'a> ShellFactory<'a> {
             tab_id: 1,
             remote: None,
         }
+    }
+
+    /// Set the scrollback history line count for spawned terminals.
+    pub fn with_scrollback_lines(mut self, lines: usize) -> Self {
+        self.scrollback_lines = lines;
+        self
     }
 
     /// Load the shell integration into the shells this factory starts (config
@@ -84,9 +93,10 @@ impl<'a> ShellFactory<'a> {
 
     fn terminal(&self, id: PaneId, cols: usize, rows: usize) -> Terminal {
         let proxy = self.proxy.clone();
-        let mut terminal = Terminal::with_events(cols, rows, move |event| {
-            let _ = proxy.send_event(AppEvent::Terminal(id, event));
-        });
+        let mut terminal =
+            Terminal::with_events_and_scrollback(cols, rows, self.scrollback_lines, move |event| {
+                let _ = proxy.send_event(AppEvent::Terminal(id, event));
+            });
         terminal.set_default_cursor_blink(self.cursor_blink);
         terminal
     }

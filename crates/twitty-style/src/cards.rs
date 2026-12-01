@@ -12,17 +12,18 @@ use twitty_core::layout::{PaneId, Rect};
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum BlockButton {
     ExplainError,
+    Bookmark,
     CopyCommand,
     CopyOutput,
     AskAgent,
     Rerun,
 }
 
-/// Fixed-capacity `Copy` list of toolbar buttons (4 standard buttons, plus `ExplainError` on
+/// Fixed-capacity `Copy` list of toolbar buttons (5 standard buttons, plus `ExplainError` on
 /// failed blocks with a non-zero exit).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarButtons {
-    items: [(BlockButton, Rect, bool); 5],
+    items: [(BlockButton, Rect, bool); 6],
     len: usize,
 }
 
@@ -64,7 +65,7 @@ impl std::ops::DerefMut for ToolbarButtons {
 
 impl IntoIterator for ToolbarButtons {
     type Item = (BlockButton, Rect, bool);
-    type IntoIter = std::iter::Take<std::array::IntoIter<(BlockButton, Rect, bool), 5>>;
+    type IntoIter = std::iter::Take<std::array::IntoIter<(BlockButton, Rect, bool), 6>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.items.into_iter().take(self.len)
@@ -301,7 +302,7 @@ fn layout_toolbar(
 
     let min_left = card.x + strip_w + pad;
     let right = card.right() - pad;
-    let btn_count = if failed { 5 } else { 4 };
+    let btn_count = if failed { 6 } else { 5 };
     let buttons_w = btn_count as f32 * btn_w + 2.0 * inner_pad;
     if right - buttons_w < min_left {
         return None;
@@ -318,8 +319,9 @@ fn layout_toolbar(
     let x_agent = x_rerun - btn_w;
     let x_out = x_agent - btn_w;
     let x_cmd = x_out - btn_w;
-    let x_explain = x_cmd - btn_w;
-    let leftmost_btn = if failed { x_explain } else { x_cmd };
+    let x_bookmark = x_cmd - btn_w;
+    let x_explain = x_bookmark - btn_w;
+    let leftmost_btn = if failed { x_explain } else { x_bookmark };
 
     let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
     let buttons = if failed {
@@ -328,6 +330,11 @@ fn layout_toolbar(
                 (
                     BlockButton::ExplainError,
                     Rect::new(x_explain, btn_y, btn_w, btn_h),
+                    true,
+                ),
+                (
+                    BlockButton::Bookmark,
+                    Rect::new(x_bookmark, btn_y, btn_w, btn_h),
                     true,
                 ),
                 (
@@ -351,11 +358,16 @@ fn layout_toolbar(
                     has_command,
                 ),
             ],
-            len: 5,
+            len: 6,
         }
     } else {
         ToolbarButtons {
             items: [
+                (
+                    BlockButton::Bookmark,
+                    Rect::new(x_bookmark, btn_y, btn_w, btn_h),
+                    true,
+                ),
                 (
                     BlockButton::CopyCommand,
                     Rect::new(x_cmd, btn_y, btn_w, btn_h),
@@ -378,7 +390,7 @@ fn layout_toolbar(
                 ),
                 (BlockButton::ExplainError, zero, false),
             ],
-            len: 4,
+            len: 5,
         }
     };
 

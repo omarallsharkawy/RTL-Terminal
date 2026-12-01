@@ -280,8 +280,11 @@ fn chrome_hits_are_distinct_from_terminal_hits() {
     assert_eq!(center(top.search).0, center(top.area).0);
     for (rect, action) in [
         (top.sidebar, ChromeAction::Sidebar),
+        (top.ssh.unwrap(), ChromeAction::NewSsh),
+        (top.composer.unwrap(), ChromeAction::Composer),
         (top.search, ChromeAction::Search),
         (top.diff.unwrap(), ChromeAction::Diff),
+        (top.agent.unwrap(), ChromeAction::Agent),
         (top.notifications, ChromeAction::Notifications),
     ] {
         let (x, y) = center(rect);
@@ -292,6 +295,15 @@ fn chrome_hits_are_distinct_from_terminal_hits() {
     assert!(TopBarLayout::new(window.top_bar, scale, None)
         .diff
         .is_none());
+    // Narrow top bars hide quick actions so compact surfaces stay clean.
+    let narrow =
+        TopBarLayout::new_with_agent(Rect::new(0.0, 0.0, 360.0, 36.0), 1.0, None, Some("codex"));
+    assert!(narrow.ssh.is_none());
+    assert!(narrow.composer.is_none());
+    assert!(narrow.agent.is_none());
+    // Named CLI expands the Agent pill cleanly.
+    let named = TopBarLayout::new_with_agent(window.top_bar, scale, None, Some("codex"));
+    assert!(named.agent.unwrap().w > top.agent.unwrap().w);
 
     let pane = PaneHeaderLayout::new(window.content, scale, true);
     let id = PaneId(1);
@@ -344,6 +356,18 @@ fn chrome_hits_are_distinct_from_terminal_hits() {
         assert_eq!(overlay.hit(x, y), PaletteHit::Item(index));
     }
     assert_eq!(overlay.hit(0.0, 0.0), PaletteHit::Outside);
+
+    let mut pstate = twitty::ui::palette::PaletteState::default();
+    assert!(!pstate.scroll_by(0, 1));
+    assert!(pstate.scroll_by(15, 2));
+    assert_eq!(pstate.selected, 2);
+    assert!(pstate.scroll_by(15, 100));
+    assert_eq!(pstate.selected, 14);
+    assert!(!pstate.scroll_by(15, 1));
+    assert!(pstate.scroll_by(15, -5));
+    assert_eq!(pstate.selected, 9);
+    assert!(pstate.scroll_by(15, -100));
+    assert_eq!(pstate.selected, 0);
 }
 
 #[test]
@@ -488,6 +512,9 @@ fn rendered_search_prefers_complete_labels_and_bell_count_is_conditional() {
             diff: Some(DiffStat::default()),
             unread,
             sidebar_visible: false,
+            agent_open: false,
+            composer_open: false,
+            active_cli: None,
             hover: None,
             hover_tab: Some(0),
             language,

@@ -32,11 +32,14 @@ pub enum SettingsHit {
     AiClearKey(usize),
     AiKeyInput(usize),
     AiOllamaInput,
+    AiModelInput,
+    AiOpenAiBaseUrlInput,
     AiCostCapInput,
     AiAllowInput,
     AiAllowAdd,
     AiAllowRemove(usize),
     AiClearHistory,
+    AiTestConnection,
     OpenMemory,
     CommandsAdd,
     CommandRow(usize),
@@ -63,6 +66,8 @@ impl SettingsHit {
                 | Self::KeysSearch
                 | Self::AiKeyInput(_)
                 | Self::AiOllamaInput
+                | Self::AiModelInput
+                | Self::AiOpenAiBaseUrlInput
                 | Self::AiCostCapInput
                 | Self::AiAllowInput
                 | Self::CommandField(
@@ -653,6 +658,10 @@ impl SettingsLayout {
             + gap
             + px(38.0) // ollama url
             + gap
+            + px(38.0) // model override
+            + gap
+            + px(38.0) // openai-compatible base url
+            + gap
             + px(38.0) // cost cap
             + gap
             + px(68.0) // allow list header + add input
@@ -801,6 +810,22 @@ impl SettingsLayout {
         };
         y += px(38.0) + gap;
 
+        // Model override row (for active provider/CLI).
+        ai.model_input = if self.mirrored {
+            Rect::new(vp.x, y + px(5.0), field_w, px(28.0))
+        } else {
+            Rect::new(vp.right() - field_w, y + px(5.0), field_w, px(28.0))
+        };
+        y += px(38.0) + gap;
+
+        // OpenAI-compatible Base URL row.
+        ai.openai_base_url_input = if self.mirrored {
+            Rect::new(vp.x, y + px(5.0), field_w, px(28.0))
+        } else {
+            Rect::new(vp.right() - field_w, y + px(5.0), field_w, px(28.0))
+        };
+        y += px(38.0) + gap;
+
         // Monthly cost cap row.
         ai.cost_cap_input = if self.mirrored {
             Rect::new(vp.x, y + px(5.0), px(140.0).min(vp.w * 0.4), px(28.0))
@@ -848,13 +873,22 @@ impl SettingsLayout {
         ai.deny_box = Rect::new(vp.x, y, vp.w, deny_h);
         y += deny_h + gap;
 
-        // Clear agent history button.
-        let clr_w = px(156.0).min(vp.w);
-        ai.clear_history_button = if self.mirrored {
-            Rect::new(vp.right() - clr_w, y, clr_w, px(28.0))
+        // Clear agent history + Test connection buttons.
+        let clr_w = px(156.0).min(vp.w * 0.48);
+        let test_w = px(144.0).min(vp.w * 0.46);
+        if self.mirrored {
+            ai.clear_history_button = Rect::new(vp.right() - clr_w, y, clr_w, px(28.0));
+            ai.test_connection_button = Rect::new(
+                ai.clear_history_button.x - gap - test_w,
+                y,
+                test_w,
+                px(28.0),
+            );
         } else {
-            Rect::new(vp.x, y, clr_w, px(28.0))
-        };
+            ai.clear_history_button = Rect::new(vp.x, y, clr_w, px(28.0));
+            ai.test_connection_button =
+                Rect::new(ai.clear_history_button.right() + gap, y, test_w, px(28.0));
+        }
 
         if self.max_scroll > 0.0 && vp.h > 0.0 {
             let thumb_h = (vp.h * (vp.h / total_h)).clamp(px(24.0), vp.h);
@@ -976,6 +1010,12 @@ impl SettingsLayout {
                 if ai.ollama_input.contains(x, y) {
                     return SettingsHit::AiOllamaInput;
                 }
+                if ai.model_input.contains(x, y) {
+                    return SettingsHit::AiModelInput;
+                }
+                if ai.openai_base_url_input.contains(x, y) {
+                    return SettingsHit::AiOpenAiBaseUrlInput;
+                }
                 if ai.cost_cap_input.contains(x, y) {
                     return SettingsHit::AiCostCapInput;
                 }
@@ -992,6 +1032,9 @@ impl SettingsLayout {
                 }
                 if ai.clear_history_button.contains(x, y) {
                     return SettingsHit::AiClearHistory;
+                }
+                if ai.test_connection_button.contains(x, y) {
+                    return SettingsHit::AiTestConnection;
                 }
             }
         }

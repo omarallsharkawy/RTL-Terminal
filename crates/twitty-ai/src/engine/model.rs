@@ -77,6 +77,8 @@ pub enum DenyReason {
 /// What a card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepKind {
+    /// The user's own prompt message, shown immediately on submit.
+    UserMessage { text: String },
     /// The model's short plan.
     Plan { text: String },
     /// A read tool call and a bounded preview of its result.

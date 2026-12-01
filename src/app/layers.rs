@@ -126,7 +126,11 @@ impl App {
             } else {
                 self.agent_panel_mouse_release(button)
             }),
-            Layer::Review => Routed::taken_if(pressed && self.review_mouse_press(button)),
+            Layer::Review => Routed::taken_if(if pressed {
+                self.review_mouse_press(button)
+            } else {
+                self.review_mouse_release(button)
+            }),
         }
     }
 
@@ -205,7 +209,9 @@ impl App {
             Layer::AgentPanel => self
                 .agent_panel_mouse_move(x, y)
                 .map(|icon| (icon, true, false)),
-            Layer::Review => self.review_cursor(x, y).map(|icon| (icon, false, false)),
+            Layer::Review => self
+                .review_mouse_move(x, y)
+                .map(|icon| (icon, self.dragging_review_divider, false)),
             Layer::Tooltip
             | Layer::Toasts
             | Layer::ContextMenu

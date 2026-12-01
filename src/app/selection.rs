@@ -1,7 +1,6 @@
 //! Mouse selection and the clipboard: select, copy on release with a brief highlight, paste.
 
-use alacritty_terminal::index::Side;
-use alacritty_terminal::term::TermMode;
+use crate::vt::{Side, TermMode};
 use std::time::Instant;
 
 use super::App;

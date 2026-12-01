@@ -4,9 +4,9 @@
 
 # Twitty
 
-**A native, GPU-rendered terminal workspace built for Arabic and bidirectional text.**
+**Native GPU-rendered terminal emulator with Arabic and bidirectional text support.**
 
-Twitty is a Rust (`wgpu` + `cosmic-text` + `alacritty_terminal`) terminal emulator where Arabic letters join with harakat, right-to-left phrases flow naturally, and embedded English words, hashes, and numbers stay intact—all while keeping the terminal grid strictly logical so shells and TUIs never see altered bytes. Alongside fast bidirectional rendering, it ships with a workspace sidebar, OSC 133 command blocks, an Arabic-aware multi-line command composer, read-only local-agent AI, a side-by-side Git review panel, persistent SSH tabs, in-app bilingual settings, and a scriptable control socket.
+Twitty is written in Rust (`wgpu`, `cosmic-text`, `alacritty_terminal`). Arabic letters join properly with harakat, right-to-left text aligns inside its container, and English words, commit hashes, and numbers stay intact inside Arabic lines. The terminal grid stays logical, so shells and TUI apps never see modified bytes.
 
 [![Build](https://github.com/omarallsharkawy/RTL-Terminal/actions/workflows/build.yml/badge.svg)](https://github.com/omarallsharkawy/RTL-Terminal/actions/workflows/build.yml)
 &nbsp;·&nbsp; Rust · wgpu · cosmic-text · alacritty_terminal · AGPL-3.0-or-later
@@ -25,41 +25,60 @@ Twitty is a Rust (`wgpu` + `cosmic-text` + `alacritty_terminal`) terminal emulat
 | --- | --- |
 | ![Arabic UI layout with right-to-left mixed text and box-drawn tables](docs/screenshots/arabic-rtl.png) | ![Side-by-side Git code review panel and multi-line command composer](docs/screenshots/review-and-composer.png) |
 
+## What's new in 4.2.0
+
+Compared to 4.1.0, this release focuses on bidirectional layout inside modern TUIs, terminal protocol support, and direct AI/composer controls:
+
+- **Container-bounded Arabic alignment (`rtl_align`)**: Arabic-first lines now right-align automatically inside their own horizontal container (full terminal rows, bordered TUI boxes like OpenCode, or sidebars) without bleeding across panels or breaking multi-column tables. Neutral prompts (`>`, `❯`, `~ ❯`) move with Arabic lines and mirror via Unicode BiDi, while English-led lines stay on the left. Choose between `Auto`, `Primary only`, and `Left` in **Settings → Appearance**.
+- **Mixed Arabic/English cursor and space fixes**: Pressing Space after an embedded English word inside an Arabic sentence (for example `تمام ineeed `) now keeps the space and cursor on the left of the English word instead of walking right over the Arabic text. Also fixed Space input freezing the caret inside the Agent panel editor.
+- **Direct Agent, Provider, and Model pickers**: Clicking the provider/CLI pill in the Agent panel, the model pill in the Composer, or right-clicking the top-bar agent pill opens a menu listing all local CLIs (`codex`, `claude`, `opencode`, `gemini`, `agy`), direct API providers (`Claude`, `OpenAI`, `Gemini`, `Ollama`), model presets, and a shortcut to **Settings → AI**.
+- **Composer mode switcher**: The multi-line Composer (`Ctrl+Shift+Space`) now includes a direct mode pill (`Shell`, `AI command`, `Ask agent`) alongside the model picker.
+- **Kitty Graphics Protocol & modern VT modes**: Added inline image rendering over the Kitty Graphics Protocol (PNG, RGBA, RGB, chunked transfers, GPU textured-quad pipeline), Mode `2027` emoji grapheme coalescing (ZWJ sequences, skin tones, country flags), Mode `2031` dynamic light/dark theme reporting, explicit BiDi (`CSI 8 h/l`), `OSC 9;4` progress reporting, and SGR 58 colored undercurl/dotted/dashed underlines.
+- **Quality of life & core architecture**: Added OpenType font ligatures (`font_ligatures`), configurable scrollback (`scrollback_lines`, 1,000 to 100,000 lines), Arabic-folding single-pane search (`Ctrl+Shift+F`), drag-and-drop file path pasting, draggable Review panel width (`review_panel_width`), collapsible side panels (right-click sidebar toggle), 14 local MCP tools (`twitty mcp`), and full isolation of `alacritty_terminal` inside `twitty-core`.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the full list of changes and bug fixes.
+
 ## Features
 
 **Arabic and bidirectional text**
-- Contextual Arabic shaping with harakat (تشكيل) kept on their letters and embedded Noto Naskh Arabic fallback when no system Arabic font is installed.
-- Right-to-left flow for Arabic phrases (including after a shell prompt) while prompts and terminal layout remain left-to-right.
-- English words, commit hashes, and numbers inside Arabic stay whole and in order (`7abaf40`, `v3.0.0`, `2026`); selection, highlights, underlines, and cursor placement follow the drawn glyphs.
-- Input methods (`fcitx5`, `ibus`, Windows IME) with inline composition at the cursor and caret-following candidate popups.
+- Contextual Arabic shaping with harakat (تشكيل) attached to their base letters, plus an embedded Noto Naskh Arabic fallback when no system Arabic font is available.
+- Automatic first-strong direction with container-bounded right-alignment (`auto`, `primary`, or `left`). Arabic lines align cleanly inside boxes, chat bubbles, and sidebars while tables and status bars stay pinned to their columns.
+- Latin words, commit hashes, and numbers inside Arabic stay whole and in order (`7abaf40`, `v4.2.0`, `2026`). Selection, cell backgrounds, underlines, and caret placement follow the drawn glyphs.
+- Input methods (`fcitx5`, `ibus`, Windows IME) compose inline at the cursor with caret-anchored candidate popups.
 
-**Workspaces, sidebar, and productivity**
-- Vertical workspace sidebar (`right`, `left`, or `hidden`) showing each tab's title, working directory, Git branch, listening TCP ports, running/exit/agent state, unread badge, and latest message, with drag-to-reorder and a rounded pill tab strip when hidden.
-- Tabs and split panes with pane zoom (`Ctrl+Shift+Z`), outline flash (`Ctrl+Shift+H`), tab rename (`Ctrl+Shift+N`), close sibling panes (`Ctrl+Shift+K`), tab reordering, reopen closed tab (`Ctrl+Shift+Alt+T`), and session restore.
-- Bilingual English/Arabic command palette (`Ctrl+Shift+P`), project switcher (`Ctrl+Shift+L`), named split layouts, opt-in broadcast input, custom workflows (global and per-project `.twitty/commands.json` with SHA-256 trust), scrollback search (`Ctrl+Shift+F`), and Arabic-aware search across all terminals (`Ctrl+Shift+G`).
-- Desktop notifications (`notify-send`), notification history (`Ctrl+Shift+I`), and jumping to unread panes (`Ctrl+Shift+J` / `Ctrl+Shift+U`).
+**Terminal protocols and rendering**
+- Full ANSI and 24-bit color, pixel-exact box drawing and block elements, SGR 58 underline colors, wavy undercurl, dotted/dashed underlines, and optional OpenType programming ligatures (`font_ligatures`).
+- Kitty Graphics Protocol inline images rendered via `wgpu` with per-pane clipping and bounded per-pane memory.
+- Emoji grapheme coalescing (Mode `2027` for ZWJ chains, skin tone modifiers, and flags), dynamic theme polarity notifications (Mode `2031`), explicit BiDi control (`CSI 8 h/l`), Kitty keyboard protocol, and `OSC 9;4` progress reporting.
+- Clickable OSC 8 and plain URLs (`Ctrl+Click`) with target preview and safe `file://` handling, Trojan Source bidi stripping, HiDPI scaling, and software GPU fallback.
+
+**Workspaces, sidebar, and navigation**
+- Vertical workspace sidebar (`right`, `left`, or `hidden`) showing each tab's title, working directory, Git branch, listening TCP ports, running/exit/agent state, accent color tag, unread count, and latest message. Drag tabs to reorder, or hide side panels at once by right-clicking the sidebar button.
+- Tabs and split panes with zoom (`Ctrl+Shift+Z`), focus flash (`Ctrl+Shift+H`), tab rename (`Ctrl+Shift+N`), close other panes (`Ctrl+Shift+K`), reopen closed tab (`Ctrl+Shift+Alt+T`), and session restore.
+- Bilingual English/Arabic command palette (`Ctrl+Shift+P`), project switcher (`Ctrl+Shift+L`), named split layouts, opt-in broadcast input, parameterized custom workflows (`.twitty/commands.json` with SHA-256 trust), Arabic-folding scrollback search (`Ctrl+Shift+F`), and cross-pane search (`Ctrl+Shift+G`).
+- Desktop notifications (`notify-send`), notification history (`Ctrl+Shift+I`), unread jumps (`Ctrl+Shift+J` / `Ctrl+Shift+U`), and drag-and-drop file path insertion.
 
 **Command blocks and multi-line composer**
 - Automatic bash, zsh, and fish shell integration emitting OSC 133 command marks and OSC 7 working directories.
-- Rounded command block cards on the main screen with status strips, keyboard navigation (`Ctrl+Shift+Up`/`Down`), output copy (`Ctrl+Shift+Y`), and a hover toolbar (copy command, copy output, ask agent, rerun without newline, duration and exit status).
-- Multi-line Arabic-aware command composer (`Ctrl+Shift+Space`) with history, spec-driven and dynamic completions, inline ghost suggestions, shell syntax highlighting, and pre-run lint marks.
+- Rounded command block cards on the main screen with status strips, keyboard navigation (`Ctrl+Shift+Up`/`Down`), bookmarks, Markdown copy, output copy (`Ctrl+Shift+Y`), and a hover toolbar.
+- Multi-line Arabic-aware command composer (`Ctrl+Shift+Space`) with `Shell` / `AI command` / `Ask agent` modes, model picker, command history, completions, inline ghost suggestions, syntax highlighting, and pre-run lint marks.
 
-**Built-in AI, code review, and coding agents**
-- Read-only built-in AI backed by locally installed coding-agent CLIs (`claude`, `codex`, `gemini`, `opencode`)—no API keys stored by Twitty—for natural-language command generation in the composer and **Explain error** / **Suggest a fix** on failed blocks, with one-time consent and review-before-run.
-- Interactive **Ask an agent** (`Ctrl+Shift+A`) and zero-config Claude Code hooks (`claude_hooks`) reporting live per-pane agent status and notifications without editing `~/.claude/settings.json`.
-- Side-by-side Git code review panel (`Ctrl+Shift+R`) for uncommitted changes and untracked files, with Arabic-shaped diffs and line comments pasted straight into the tab's coding agent.
+**Built-in Agent panel, AI, and Git review**
+- Docked Agent panel supporting local coding CLIs (`codex`, `claude`, `opencode`, `gemini`, `agy`) and direct API providers (Claude, OpenAI, Gemini, Ollama) with OS keyring storage, interactive provider/model menus, command/patch approval cards, and project memory.
+- Built-in AI helpers in the composer and failed command blocks (**Explain error** / **Suggest a fix**) with one-time consent and review before running.
+- Zero-edit hook wrappers for Claude Code (`claude_hooks`) and `agy` reporting per-pane status and notifications over the control socket, plus a local MCP server (`twitty mcp`) exposing 14 pane and workspace tools.
+- Resizable side-by-side Git code review panel (`Ctrl+Shift+R`) for uncommitted changes and untracked files, with hunk staging/unstaging (`Shift+S` / `Shift+U`), Arabic-shaped diffs, and line comments pasted into the tab's coding agent.
 
-**Look, settings, SSH, and control socket**
-- **Twitty Dark** (default) and **Twitty Light** themes plus eight additional built-in themes and custom `colors` overrides, theme-derived chrome surfaces, unified window opacity, bundled Inter and IBM Plex Sans Arabic UI fonts, and an in-app bilingual Settings screen (`Ctrl+,`).
-- Persistent Linux SSH tabs (`twitty ssh`) backed by `twitty-remote` with automatic upload, reconnect, 256 KiB output replay, and session restore.
-- Private Unix control socket (`twitty ctl`) with cmux v2 JSON-RPC and minimal v1 hook compatibility.
-- Full ANSI and 24-bit color, pixel-exact box drawing, kitty keyboard protocol, clickable OSC 8 / plain links with target preview and safe `file://` handling, Trojan Source bidi protection, HiDPI scaling, and software GPU fallback.
+**Themes, settings, SSH, and control socket**
+- Ten built-in themes (**Twitty Dark**, **Twitty Light**, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, `one-dark`, `solarized-dark`, `github-light`) plus per-color overrides, unified window opacity, bundled Inter and IBM Plex Sans Arabic UI fonts, and an in-app bilingual Settings screen (`Ctrl+,`).
+- Persistent Linux SSH tabs (`twitty ssh` and `Ctrl+Shift+S` connect palette) backed by `twitty-remote` with automatic upload, reconnect, UTF-8/ANSI-aligned 256 KiB replay, and session restore.
+- Private Unix control socket (`twitty ctl`) with cmux v2 JSON-RPC and v1 hook compatibility.
 
 ## Install
 
 ### Linux
 
-Works on Wayland and X11. Every release ships a `SHA256SUMS.txt`.
+Works on Wayland and X11. Every release includes `SHA256SUMS.txt`.
 
 **Arch Linux (AUR):**
 
@@ -78,7 +97,7 @@ chmod +x twitty-*-linux-x86_64.AppImage
 ./twitty-*-linux-x86_64.AppImage
 ```
 
-Host Vulkan/OpenGL drivers are used directly (no GPU drivers are bundled inside the AppImage), and `twitty-remote` is bundled alongside `twitty` for persistent SSH tabs.
+Host Vulkan/OpenGL drivers are used directly (no GPU drivers are bundled), and `twitty-remote` is included alongside `twitty` for persistent SSH tabs.
 
 **Release tarball (with desktop entry and icons):**
 
@@ -94,7 +113,7 @@ sudo ./install.sh --system    # installs to /usr/local
 
 ### Windows
 
-Download `twitty-<version>-windows-x86_64.zip` from the [latest release](https://github.com/omarallsharkawy/RTL-Terminal/releases/latest), extract it, and run `twitty.exe`. Every release ships a `SHA256SUMS.txt`. Builds are not code-signed yet, so SmartScreen may warn about an unknown publisher.
+Download `twitty-<version>-windows-x86_64.zip` from the [latest release](https://github.com/omarallsharkawy/RTL-Terminal/releases/latest), extract it, and run `twitty.exe`. Every release includes `SHA256SUMS.txt`. Builds are not code-signed yet, so SmartScreen may warn about an unknown publisher.
 
 ### From source
 
@@ -116,12 +135,12 @@ cargo build --release
 | Command palette (`palette.open`) | Ctrl+Shift+P |
 | Compose command (`composer.open`) | Ctrl+Shift+Space |
 | Settings (`settings.open`) | Ctrl+, |
-| Copy selection (`edit.copy`) | Release the mouse, or Ctrl+Shift+C |
+| Copy selection (`edit.copy`) | Release mouse, or Ctrl+Shift+C |
 | Paste (`edit.paste`) | Ctrl+Shift+V, or middle-click |
-| Search scrollback (`search.open`) | Ctrl+Shift+F, then type. Enter = older match, Shift+Enter = newer, Esc closes |
-| Search all terminals (`search.all`) | Ctrl+Shift+G, then type 2+ characters (Arabic without tashkeel or with any alef form matches). Enter jumps to the line and highlights it; Esc closes |
+| Search scrollback (`search.open`) | Ctrl+Shift+F (Arabic tashkeel/variant folding; Enter = older, Shift+Enter = newer, Esc closes) |
+| Search all terminals (`search.all`) | Ctrl+Shift+G (2+ characters, Arabic-aware; Enter jumps to match, Esc closes) |
 | Select word / line | Double-click / triple-click |
-| Select inside vim, Claude Code, etc. | Hold Shift while dragging |
+| Select inside vim, OpenCode, Claude Code, etc. | Hold Shift while dragging |
 | Zoom in / out / reset (`zoom.in`, `zoom.out`, `zoom.reset`) | Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel |
 | Background transparency | Ctrl+Shift+wheel |
 | Open a link (OSC 8 or plain URL) | Ctrl+Click |
@@ -129,87 +148,86 @@ cargo build --release
 | Reopen last closed tab (`tab.reopen`) | Ctrl+Shift+Alt+T |
 | Switch to tab 1–9 | Ctrl+Shift+1 … Ctrl+Shift+9 |
 | Rename tab (`tab.rename`) | Ctrl+Shift+N |
-| Next / previous tab (`tab.next`, `tab.prev`) | Ctrl+Tab / Ctrl+Shift+Tab, or Ctrl+PageDown / Ctrl+PageUp; or click the tab |
+| Next / previous tab (`tab.next`, `tab.prev`) | Ctrl+Tab / Ctrl+Shift+Tab, or Ctrl+PageDown / Ctrl+PageUp |
 | Move tab left / right (`tab.move-left`, `tab.move-right`) | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
 | Open project switcher (`project.open`) | Ctrl+Shift+L (Enter: tab or switch, Alt+Enter: split) |
+| Connect over SSH (`ssh.connect`) | Ctrl+Shift+S (Enter: tab, Alt+Enter: split) |
 | Split right / split down (`split.right`, `split.down`) | Ctrl+Shift+E / Ctrl+Shift+O |
 | Toggle pane zoom (`pane.zoom`) | Ctrl+Shift+Z |
-| Close other panes in the tab (`pane.close-others`) | Ctrl+Shift+K |
+| Close other panes in tab (`pane.close-others`) | Ctrl+Shift+K |
 | Flash focused pane outline (`pane.flash`) | Ctrl+Shift+H |
-| Focus the pane to the left / right / above / below (`focus.*`) | Alt+Arrow keys, or click the pane |
-| Jump to newest / next unread notification (`notifications.jump-unread`, `attention.next`) | Ctrl+Shift+J / Ctrl+Shift+U |
-| Resize a split | Drag the divider |
-| Toggle workspace sidebar (`sidebar.toggle`) | Ctrl+Shift+B |
+| Focus adjacent pane (`focus.*`) | Alt+Arrow keys, or click the pane |
+| Jump to newest / next unread (`notifications.jump-unread`, `attention.next`) | Ctrl+Shift+J / Ctrl+Shift+U |
+| Resize split or side panel | Drag the divider or panel edge |
+| Toggle workspace sidebar (`sidebar.toggle`) | Ctrl+Shift+B (right-click toolbar button to hide all side panels) |
 | Open notification list (`notifications.list`) | Ctrl+Shift+I |
 | Previous / next command block (`block.prev`, `block.next`) | Ctrl+Shift+Up / Ctrl+Shift+Down |
 | Copy command block output (`block.copy-output`) | Ctrl+Shift+Y |
-| Ask a coding agent about the selected block or screen (`agent.ask`) | Ctrl+Shift+A |
-| Review changes (`review.toggle`) | Ctrl+Shift+R |
+| Ask a coding agent (`agent.ask`) | Ctrl+Shift+A |
+| Review Git changes (`review.toggle`) | Ctrl+Shift+R |
 
-All command shortcuts can be remapped or unbound in `config.json` under `"keybindings"`, or edited live in **Settings → Keys** (`Ctrl+,`). The command palette and Settings always display the effective (possibly remapped) chord.
-
-With a single pane, Alt+Arrow goes to the program (fish, readline word jumps); with a single tab, so do Ctrl+Tab and Ctrl+PageUp/PageDown.
-
-The top bar opens the sidebar, command palette and notification history. It shows the focused
-local Git worktree’s changed line counts and opens the code review panel on click. Pane
-headers show the program or agent and offer split and close buttons. Tabs move to the sidebar
-when it is visible.
+All shortcuts can be remapped or unbound in `config.json` under `"keybindings"`, or edited live in **Settings → Keys** (`Ctrl+,`). With a single pane, `Alt+Arrow` passes through to the shell; with a single tab, `Ctrl+Tab` and `Ctrl+PageUp`/`PageDown` pass through as well.
 
 ### Configuration
 
-The config file is `~/.config/twitty/config.json` (`%APPDATA%\twitty\config.json` on Windows). Every key is optional:
+Config lives at `~/.config/twitty/config.json` (`%APPDATA%\twitty\config.json` on Windows). Every key is optional:
 
 ```json
 {
   "font_size": 14.5,
   "background_opacity": 0.78,
-  "cursor_style": "beam"
+  "cursor_style": "beam",
+  "rtl_align": "auto",
+  "font_ligatures": false,
+  "scrollback_lines": 10000
 }
 ```
 
 | Key | Values |
 | --- | --- |
-| `font_size` | 8 to 48 |
-| `font_family` | Font for the terminal grid, e.g. `JetBrains Mono`. Unset, or not installed: the system monospace font. Arabic uses an embedded Noto Naskh Arabic when no system font covers it. |
-| `ui_font_family` | Proportional chrome font. Defaults to bundled Inter for Latin and IBM Plex Sans Arabic for Arabic. |
-| `ui_language` | Interface language: `"auto"` (default, follow system locale), `"en"` (English), or `"ar"` (Arabic). Also editable live in **Settings → Appearance** (`Ctrl+,`). |
+| `font_size` | `8` to `48` |
+| `font_family` | Terminal monospace font, e.g. `JetBrains Mono`. Falls back to system monospace and embedded Noto Naskh Arabic. |
+| `font_ligatures` | `false` (default) or `true` to enable OpenType ligatures (`->`, `!=`, `===`) on LTR runs. |
+| `rtl_align` | `"auto"` (default, right-aligns Arabic-first rows inside their container), `"primary"` (primary screen only, leaves alternate-screen TUIs left-aligned), or `"left"`. |
+| `scrollback_lines` | Scrollback history per pane: `1000` to `100000` (default `10000`). |
+| `ui_font_family` | Proportional UI font. Defaults to bundled Inter (Latin) and IBM Plex Sans Arabic (Arabic). |
+| `ui_language` | `"auto"` (default, follows system locale), `"en"`, or `"ar"`. |
 | `ui_accent` | Chrome accent in `#rgb` or `#rrggbb`. Defaults to the theme cursor color. |
-| `top_bar`, `pane_headers` | Both default to `true`. Set either to `false` to hide it. |
-| `reduce_motion` | Defaults to `false`. Set to `true` for instant chrome transitions and a steady working indicator. |
-| `block_cards` | `true` (default) renders OSC 133 command blocks on the main screen as rounded cards with a status strip and hover/selected toolbar (copy command, copy output, ask agent, rerun without newline). Set to `false` for thin gutter markers. |
-| `background_opacity` | 0.2 (very see-through) to 1.0 (solid) |
-| `cursor_style` | `block`, `beam` or `underline`. Programs that set their own cursor shape (vim insert mode, for example) still win. |
-| `cursor_blink` | `true` (default) blinks the cursor, `false` keeps it solid. Programs that ask for a blinking or steady cursor (`CSI n SP q`) override this. The cursor stays solid while you type and while the window is unfocused. |
-| `sidebar` | Where the workspace sidebar sits: `"right"` (default), `"left"`, or `"hidden"`. |
-| `sidebar_width` | Maximum sidebar width in logical pixels (default `180`, clamped to `140`–`480`; also capped at 25% of the window width, down to `140`). |
-| `desktop_notifications` | `true` (default) sends desktop notifications via `notify-send` when an unfocused pane requests attention. |
-| `composer` | Multi-line command composer mode: `"off"`, `"on-demand"` (default, open with `Ctrl+Shift+Space`), or `"always"` (shown at OSC 133 shell prompts). |
-| `shell_integration` | `true` (default) loads Twitty's automatic bash/zsh/fish integration for OSC 133 command blocks and OSC 7 working directories. |
-| `record_history` | `true` (default) records finished shell-integration command blocks (command, exit status, duration, directory, and Git root) in Twitty's local SQLite database after secret redaction. Commands starting with a space are never recorded. |
-| `restore_session` | `true` (default) restores tabs, splits, directories, titles, and SSH sessions saved on normal window close. |
-| `agent_command` | Command run by "Ask an agent" (`Ctrl+Shift+A`), e.g. `"claude"` or `"codex"`. Unset auto-detects the first installed agent (`claude`, `codex`, `gemini`, `opencode`, `grok`). |
-| `ai` | `true` (default) enables built-in read-only AI helpers (composer command generation, failed-block explain/fix). |
-| `ai_agent` | Optional coding-agent CLI override for built-in AI (`claude`, `codex`, `gemini`, `opencode`). Unset falls back to `agent_command`, then auto-detects on `PATH`. |
-| `ai_timeout_secs` | Timeout in seconds for non-interactive built-in AI requests (default `60`, clamped `5`–`300`). |
-| `project_roots` | Array of directories scanned one or two levels deep for git repositories in the project switcher (`Ctrl+Shift+L`). Defaults to `["~/Projects", "~/src", "~/code"]` (only existing directories are scanned). |
-| `commands` | Array of custom workflow commands listed in the command palette (always trusted). See [Custom commands (workflows)](#custom-commands-workflows). |
-| `keybindings` | Object mapping command ids (e.g. `"tab.new"`, `"composer.open"`, `"settings.open"`) to a single chord string, an array of chords, or `null` / `""` to unbind. See [Keybindings](#keybindings). |
-| `control_socket` | `true` (default) listens on a private Unix socket (`0600` in a `0700` dir) for `twitty ctl` and agent tools. |
-| `cmux_compat` | `true` (default) exposes cmux-compatible environment variables (`CMUX_SOCKET_PATH`, `CMUX_WORKSPACE_ID`, `CMUX_SURFACE_ID`) when `control_socket` is enabled. |
-| `claude_hooks` | `true` (default) puts Twitty's `claude` wrapper first on `PATH` inside Twitty shells so Claude Code reports per-pane status and notifications over the socket without editing your Claude settings files. |
-| `theme`, `colors` | Built-in theme name and per-color overrides. See [Themes](#themes). |
+| `top_bar`, `pane_headers` | Both default to `true`. Set to `false` to hide. |
+| `reduce_motion` | `false` (default). Set to `true` to disable chrome animations and cursor blink. |
+| `block_cards` | `true` (default) renders OSC 133 command blocks as rounded cards with a hover toolbar. Set to `false` for thin gutter markers. |
+| `background_opacity` | `0.2` to `1.0` |
+| `cursor_style` | `"block"`, `"beam"`, or `"underline"`. Programs that set their own shape still win. |
+| `cursor_blink` | `true` (default) or `false`. Stays solid while typing or unfocused. |
+| `sidebar` | `"right"` (default), `"left"`, or `"hidden"`. |
+| `sidebar_width` | Sidebar width in logical pixels (default `180`, clamped `140`–`480`). |
+| `review_panel_width` | Optional saved width of the resizable Git review panel in logical pixels. |
+| `desktop_notifications` | `true` (default) sends desktop notifications via `notify-send` for unfocused panes. |
+| `composer` | `"off"`, `"on-demand"` (default, `Ctrl+Shift+Space`), or `"always"`. |
+| `shell_integration` | `true` (default) loads bash/zsh/fish integration for OSC 133 blocks and OSC 7 cwd. |
+| `record_history` | `true` (default) stores redacted shell-integration command history in SQLite. Commands starting with a space are skipped. |
+| `restore_session` | `true` (default) restores tabs, splits, directories, titles, and SSH sessions on launch. |
+| `agent_command` | Default CLI for Agent actions (e.g. `"codex"`, `"claude"`, `"opencode"`, `"gemini"`, `"agy"`). |
+| `ai` | `true` (default) enables built-in AI helpers in the composer and failed blocks. |
+| `ai_agent` | Optional CLI override for built-in AI helpers. Falls back to `agent_command`, then `PATH`. |
+| `ai_timeout_secs` | Timeout in seconds for non-interactive AI requests (default `60`, clamped `5`–`300`). |
+| `project_roots` | Directories scanned for git repositories in the project switcher (default `["~/Projects", "~/src", "~/code"]`). |
+| `commands` | Global custom workflow commands shown in the command palette. |
+| `keybindings` | Map of command IDs to a chord string, chord array, or `null` / `""` to unbind. |
+| `control_socket` | `true` (default) listens on a private Unix socket (`0600` in a `0700` dir) for `twitty ctl`, `twitty mcp`, and hooks. |
+| `cmux_compat` | `true` (default) sets `CMUX_SOCKET_PATH`, `CMUX_WORKSPACE_ID`, and `CMUX_SURFACE_ID`. |
+| `claude_hooks` | `true` (default) installs private `claude` and `agy` hook wrappers on `PATH` inside Twitty shells. |
+| `theme`, `colors` | Built-in theme name and optional per-color overrides. |
 
-Zoom and transparency changes are written back to this file when Twitty closes. Keys Twitty doesn't recognize are left untouched.
+Zoom, opacity, and panel width changes are saved on exit. Unrecognized keys in `config.json` are preserved.
 
 #### Themes
 
-Set `theme` to one of the built-in names below. Names are case-insensitive, and spaces or underscores work in place of dashes. The default is `twitty-dark`.
+Set `theme` to any built-in name (case-insensitive; spaces or underscores work in place of dashes):
 
-`twitty-dark`, `twitty-light`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, `one-dark`, `solarized-dark`, `github-light`
+`twitty-dark` (default), `twitty-light`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, `one-dark`, `solarized-dark`, `github-light`
 
-An unknown name prints a warning and falls back to `twitty-dark`.
-
-`colors` overrides individual parts of the theme. Every field is optional, and values are `#rgb` or `#rrggbb`. `ansi` takes up to 16 colors in palette order (black, red, green, yellow, blue, magenta, cyan, white, then the bright versions). A shorter list changes only the indices it covers. Invalid values are skipped with a warning.
+Override individual colors with `colors` (`#rgb` or `#rrggbb`). `ansi` accepts up to 16 entries in standard palette order:
 
 ```json
 {
@@ -224,7 +242,7 @@ An unknown name prints a warning and falls back to `twitty-dark`.
 
 #### Keybindings
 
-Override or unbind any built-in command under `"keybindings"` in `config.json`, or edit shortcuts live in **Settings → Keys** (`Ctrl+,`):
+Override or unbind built-in commands under `"keybindings"`, or edit them live in **Settings → Keys** (`Ctrl+,`):
 
 ```json
 {
@@ -236,53 +254,21 @@ Override or unbind any built-in command under `"keybindings"` in `config.json`, 
 }
 ```
 
-- Single chords combine modifiers (`Ctrl`, `Shift`, `Alt`, `Super`/`Meta`) with letters, digits, punctuation (`,`, `.`, `=`, `-`, `;`, …), or named keys (`Enter`, `Tab`, `Space`, `Escape`, `Up`/`Down`/`Left`/`Right`, `PageUp`/`PageDown`, `Home`/`End`, `Insert`/`Delete`, `F1`–`F12`).
-- Bindings work on Arabic and other non-Latin keyboard layouts using the physical key fallback, and Windows AltGr symbols continue to pass through untouched.
-- Plain-typing chords (no modifier other than `Shift` on a printable key, outside function/navigation keys) are refused with a warning so terminal input is never swallowed.
-- If two commands share a chord, the last entry in `"keybindings"` wins over earlier entries and defaults, a warning is logged, and **Settings → Keys** highlights the conflict inline. Set a command to `null` or `""` to unbind it.
+Shortcuts use physical key fallbacks so they keep working on Arabic and other non-Latin keyboard layouts. Plain typing chords without `Ctrl`/`Alt`/`Super` are rejected so normal input is never swallowed.
 
 ### Session restore
 
-Closing the window saves the tabs, split sizes, pane directories and titles, focus, and sidebar
-visibility. Twitty starts fresh local shells and reattaches to saved SSH sessions on the next
-launch. A missing local directory uses the shell's default directory. The session file contains
-no scrollback, commands, environment variables, or input. Exiting or closing the last pane
-clears the saved session.
-
-Set `"restore_session": false` in `config.json` to start with a fresh window each time. Window
-close still saves the layout. The file is `$XDG_STATE_HOME/twitty/session.json`, with
-`~/.local/state/twitty/session.json` as the Unix fallback, or
-`%LOCALAPPDATA%\twitty\session.json` on Windows. Twitty restores up to 32 tabs and 64 panes.
-
-### Projects, named layouts, tab history, and broadcast input
-
-All workspace productivity commands are available in the command palette (`Ctrl+Shift+P`) with English and Arabic names:
-
-- **Project switcher** (`Ctrl+Shift+L`, *Open project / افتح مشروع*): Lists recent Twitty pane directories (persisted in a bounded MRU file `recent_projects.json` next to `session.json`, mode `0600`) together with git repositories discovered one or two levels under `project_roots` (default `["~/Projects", "~/src", "~/code"]`), scanned off the UI thread with symlink-loop protection and showing each repository's current branch when known. Press **Enter** to switch to an existing tab already in that directory or open a new tab; press **Alt+Enter** to open a split there.
-- **Named layouts** (*Save layout… / احفظ التخطيط…*, *Open layout… / افتح تخطيط…*, *Delete layout… / احذف تخطيط…*): Saves the active tab's split tree, ratios, pane working directories, and titles under a name in `$XDG_STATE_HOME/twitty/layouts.json` (versioned, bounded, mode `0600`), recreates it in a new tab on demand, or deletes it.
-- **Tab reordering and reopen** (*Move tab left / حرّك التاب شمال* `Ctrl+Shift+PageUp`, *Move tab right / حرّك التاب يمين* `Ctrl+Shift+PageDown`, *Reopen closed tab / رجّع آخر تاب اتقفل* `Ctrl+Shift+Alt+T`): Reorder the active tab with the keyboard and restore the working directory and title of recently closed tabs from a bounded stack.
-- **Broadcast input** (*Type in all panes of this tab / اكتب في كل اللوحات*): Off by default. When toggled on for the active tab, keystrokes, IME input, and pastes go to every pane in that tab, and every pane shows a clear header badge and coloured outline. Toggle the command again or press **Esc** twice (`Esc-Esc`) to turn it off.
+Closing the window writes tabs, split ratios, pane directories, titles, workspace colors, focus, and SSH identities to `$XDG_STATE_HOME/twitty/session.json` (`~/.local/state/twitty/session.json` on Unix, `%LOCALAPPDATA%\twitty\session.json` on Windows). No scrollback, commands, or environment variables are saved. Closing the last pane clears the saved session. Set `"restore_session": false` to disable.
 
 ### Persistent SSH tabs
 
-Run `twitty ssh user@host --name work` on Linux. Use an SSH config alias in place of
-`user@host` if you prefer. From a Twitty shell with `TWITTY_SOCKET` set, the command adds a
-tab to that window. Otherwise it opens a new window. Omitting `--name` generates a session
-name. The control socket also accepts `tab.new-ssh` with `destination` and optional `name`.
+Run `twitty ssh user@host --name work` on Linux, or open the SSH connect palette with `Ctrl+Shift+S`. From inside a Twitty shell (`TWITTY_SOCKET` set), it adds a tab to the active window.
 
-Keep `twitty-remote` next to `twitty`. Twitty checks and uploads it over SSH to a compatible
-Linux host with the same CPU architecture. Closing the tab or losing the SSH connection
-leaves the remote shell running. Twitty replays up to 256 KiB on reattach and offers Enter
-to retry after five failed reconnect attempts. In an SSH login on the remote host, run
-`~/.cache/twitty/bin/twitty-remote-<version> list` or use `kill work` to end that session.
+Keep `twitty-remote` next to `twitty`. Twitty verifies and uploads it over OpenSSH to compatible Linux hosts. Remote shells survive dropped connections and replay up to 256 KiB (aligned on UTF-8 and ANSI escape boundaries) on reattach. On the remote host, run `~/.cache/twitty/bin/twitty-remote-<version> list` or `kill <name>` to manage sessions.
 
 ### Custom commands (workflows)
 
-You can add your own commands to the command palette (`Ctrl+Shift+P`) with optional Arabic titles (`name_ar`), either globally in `config.json` under `"commands"` or per repository in `.twitty/commands.json`.
-
-Twitty walks up from the focused pane's working directory to the nearest `.twitty/commands.json` (stopping at `$HOME` or the filesystem root, at most 32 levels). Project command files are untrusted until you confirm them in the palette; trust is recorded per canonical directory and SHA-256 hash in `$XDG_STATE_HOME/twitty/trust.json` (`~/.local/state/twitty/trust.json`), so editing the file asks again.
-
-Example `.twitty/commands.json`:
+Add custom commands globally under `"commands"` in `config.json`, or per repository in `.twitty/commands.json`. Project files require one-time SHA-256 trust confirmation stored in `$XDG_STATE_HOME/twitty/trust.json`; modifying the file prompts again. Commands support `{{param}}` and `{{param:default}}` placeholders:
 
 ```json
 {
@@ -290,120 +276,90 @@ Example `.twitty/commands.json`:
     {
       "name": "Run tests",
       "name_ar": "شغّل الاختبارات",
-      "command": "cargo test",
+      "command": "cargo test {{filter:}}",
       "mode": "run",
       "cwd": ".",
       "description": "Run the Rust test suite"
-    },
-    {
-      "name": "Git status",
-      "name_ar": "حالة جيت",
-      "command": "git status -sb",
-      "mode": "insert"
     }
   ]
 }
 ```
 
-- `mode`: `"insert"` (default) pastes the command into the focused pane without a newline so you can review it and press Enter; `"run"` opens a split (or tab) and runs it with `$SHELL -c <command>` in the entry's `cwd` (must stay inside the project root) or the pane's working directory.
-- `twitty ctl command.list` lists built-in and custom commands (`source`, `trusted`); `twitty ctl command.run` can run trusted custom commands by name and always refuses untrusted project commands.
+- `mode`: `"insert"` (default) pastes the command without a newline; `"run"` executes it in a split or tab.
 
-### Control socket & cmux compatibility
+### Control socket, cmux compatibility, and MCP
 
-When `control_socket` is enabled (the default), Twitty listens on a same-user Unix socket (`$XDG_RUNTIME_DIR/twitty/twitty-<pid>.sock`, mode `0600` inside a `0700` directory). Alongside `twitty ctl`, the socket implements the cmux v2 JSON-RPC request/response shape (mapping a cmux **workspace** to a Twitty tab and a **pane**/**surface** to a Twitty pane):
+When `control_socket` is enabled, Twitty listens on `$XDG_RUNTIME_DIR/twitty/twitty-<pid>.sock` (`0600` inside a `0700` dir).
 
-- **System:** `system.ping`, `system.identify`, `system.capabilities`
-- **Workspaces (tabs):** `workspace.list`, `workspace.current`, `workspace.create`, `workspace.new`, `workspace.select`, `workspace.close`, `workspace.rename`, `workspace.set_status`, `workspace.clear_status`, `workspace.list_status`
-- **Panes & surfaces:** `pane.list`, `pane.split`, `pane.new`, `pane.create`, `pane.focus`, `pane.close`, `surface.list`, `surface.current`, `surface.split`, `surface.focus`, `surface.close`, `surface.send_text`, `surface.send_input`, `surface.send_key`, `surface.read_text`
-- **Notifications & sidebar:** `notification.create`, `notification.create_for_surface`, `notification.create_for_target`, `notification.list`, `notification.clear`, `sidebar.show`, `sidebar.hide`, `sidebar.toggle`, `sidebar.status`
-- **Minimal v1 text commands (hook path):** `ping`, `set_status`, `clear_status`, `list_status`, `notify`, `notify_surface`, `notify_target`
-
-Browser, markdown, settings, and other unrecognized methods return a cmux `unknown_method` error. All existing `twitty ctl` methods (`system.ping`, `tab.list`, `tab.new`, `tab.new-ssh`, `pane.list`, `pane.focus`, `pane.split`, `pane.send-text`, `pane.read`, `notify`, `command.list`, `command.run`) continue to work unchanged (clipboard paste via `command.run` is blocked to match OSC 52 clipboard-read protection).
-
-Environment variables set on spawned panes (inherited `TWITTY_*` and `CMUX_*` variables from parent terminals are stripped first):
+- **`twitty ctl`** and **cmux v2 JSON-RPC / v1 hooks**: Manage workspaces/tabs (`workspace.*`, `tab.*`), panes/surfaces (`pane.*`, `surface.*`), notifications (`notification.*`), sidebar visibility (`sidebar.*`), and trusted commands (`command.list`, `command.run`).
+- **`twitty mcp`**: Runs a local stdio Model Context Protocol server over the control socket exposing 14 tools (`twitty_list_panes`, `twitty_read_pane`, `twitty_send_text`, `twitty_send_key`, `twitty_split_pane`, `twitty_focus_pane`, `twitty_close_pane`, `twitty_new_tab`, `twitty_set_status`, `twitty_notify`, `twitty_list_commands`, `twitty_run_command`, `twitty_list_workspaces`, `twitty_get_active_pane`).
 
 | Variable | Meaning |
 | --- | --- |
-| `TWITTY_SOCKET` / `TWITTY_PANE_ID` | Control socket path and current pane id |
-| `CMUX_SOCKET_PATH` | Control socket path (when `cmux_compat` and `control_socket` are enabled) |
-| `CMUX_WORKSPACE_ID` | Stable id of the pane's tab |
-| `CMUX_SURFACE_ID` | Current pane id |
+| `TWITTY_SOCKET` / `TWITTY_PANE_ID` | Control socket path and current pane ID |
+| `CMUX_SOCKET_PATH` | Control socket path (when `cmux_compat` is enabled) |
+| `CMUX_WORKSPACE_ID` | Stable ID of the pane's tab |
+| `CMUX_SURFACE_ID` | Current pane ID |
 
-### Review changes
+### Git review panel
 
-`Ctrl+Shift+R` (or "Review changes / راجع التغييرات" in the command palette) opens a panel on the right with the uncommitted changes of the focused pane's git repository (`git diff HEAD` plus untracked files), refreshed when it opens, when a command ends in that pane, and with its ↻ button or `r`. Click it (or open it) to give it the keyboard; Esc gives the keyboard back.
+Press `Ctrl+Shift+R` to open the resizable side-by-side Git diff panel on the right (`git diff HEAD` plus untracked files). Drag its left edge to resize.
 
-- Up/Down (or j/k), PageUp/PageDown, Home/End scroll; `n` / `p` jump to the next / previous file; Enter or a click on a file folds it.
-- Click a line number (or press `c`, or Enter on a line) to comment on it. Enter types `path:line: comment (line: "…")` into the coding agent's input in this tab (the focused pane if it runs one, else the first pane running `claude`, `codex`, `gemini`, `opencode`, `grok` or your `agent_command`) as a paste, without a newline: nothing is sent until you press Enter there. With no agent pane, a second Enter starts one with the comment.
-- **Commit** types `git commit` into the focused pane, without running it.
-- Arabic in diff lines is shown as the terminal shows it. Bounded: 2 MiB of diff, 200 files, 20 000 lines; binary and very large files are one line each.
-
-### Claude Code integration
-
-When `claude_hooks` and `control_socket` are enabled, Twitty writes a `claude` wrapper script into a private `0700` directory and puts it first on `PATH` inside Twitty shells.
-
-- Outside Twitty, when `claude_hooks` is `false`, when `TWITTY_CLAUDE_HOOKS_DISABLED=1` or `CMUX_CLAUDE_HOOKS_DISABLED=1` is set, or when the socket does not reply within ~0.75 s, the wrapper executes the real `claude` unchanged.
-- Inside a live Twitty shell, it passes `--settings` in memory so Claude Code's lifecycle hooks call `twitty claude-hook <event>` (reading bounded JSON on stdin). Your `~/.claude/settings.json` is never modified.
-- Twitty tracks per-pane agent status (`working`, `needs input`, `done`) in the sidebar; `needs input` and `done` events also go through Twitty's notification history and desktop notification path, with Arabic and mixed text cleaned and shaped normally.
+- Navigate with arrows or `j`/`k`, jump files with `n`/`p`, fold files with `Enter`, and stage or unstage hunks with `Shift+S` / `Shift+U`.
+- Click a line number or press `c` to write a comment; pressing `Enter` pastes `path:line: comment (line: "…")` into the tab's coding agent without sending it.
+- **Commit** pastes `git commit` into the focused pane without running it.
 
 ### Shell
 
-On Linux and macOS Twitty starts `$SHELL` (falling back to `/bin/bash`; remote SSH helper sessions start `$SHELL -l`). On Windows it picks PowerShell 7 (`pwsh.exe`), then Windows PowerShell, then `%COMSPEC%`. Set `TWITTY_SHELL` to override, arguments included:
+On Linux and macOS Twitty launches `$SHELL` (falling back to `/bin/bash`; remote SSH helper sessions run `$SHELL -l`). On Windows it tries PowerShell 7 (`pwsh.exe`), Windows PowerShell, then `%COMSPEC%`. Override with `TWITTY_SHELL`:
 
 ```bash
 TWITTY_SHELL="bash --norc" twitty
 ```
 
-## How the Arabic rendering works
+## How Arabic rendering works
 
-A terminal grid is a row of fixed-width cells, and Arabic is not. Twitty keeps the grid as the source of truth and only changes how each row is drawn:
+A terminal grid is fixed-width cells; Arabic is cursive and right-to-left. Twitty keeps the grid logical and handles bidi only at draw time:
 
-1. **The terminal state is untouched.** `alacritty_terminal` parses the PTY stream into cells exactly as any terminal would. Twitty never rewrites what the shell sent.
-2. **Rows are split into segments.** A segment breaks at background color changes, box-drawing characters and wide gaps, so TUI columns and borders never bleed into each other.
-3. **Each segment is shaped with full bidi.** `cosmic-text` joins the Arabic letters and orders the runs. A leading LRM keeps the paragraph left-to-right so prompts never jump to the other side. Latin words and numbers inside Arabic are wrapped in LRI/PDI isolates so they can't be torn apart.
-4. **Glyphs map back to cells.** Every glyph remembers which cell it came from. The cursor, cell backgrounds and selection therefore line up with what you see, not just with grid columns.
-5. **Everything else stays on the grid.** Latin-only text, symbols and emoji are pinned to their cell, and box drawing is rendered as geometry.
+1. **Untouched terminal state.** `alacritty_terminal` (isolated inside `twitty-core`) parses the PTY stream into cells normally. Shells and TUIs never see altered bytes.
+2. **Segment and container detection.** Each row splits at box-drawing characters, background region boundaries, and wide gaps. Under `rtl_align = "auto"`, standalone Arabic-first segments detect their enclosing container (full row, bordered box, tinted panel, or sidebar) and right-align inside those bounds without touching tables or adjacent panels.
+3. **Full bidi shaping.** `cosmic-text` shapes Arabic joining and harakat, applies first-strong direction (`RLM` / `LRM`), isolates embedded Latin words and numbers with `LRI…PDI`, and keeps trailing spaces and punctuation attached to the active RTL phrase.
+4. **Cell mapping.** Every shaped glyph maps back to its source cell byte offset so cursors, selections, backgrounds, underlines, and mouse clicks track what is drawn on screen.
+5. **Grid-locked everything else.** Plain Latin text, icons, and coalesced emoji stay pinned to grid columns, box drawing renders as crisp GPU geometry, and Kitty graphics draw through a dedicated textured-quad pipeline.
 
 ## Development
 
 ```bash
-cargo test                                  # all tests, no GPU needed
-cargo clippy --all-targets -- -D warnings
-cargo fmt
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-| Path | What it does |
+| Path | Responsibility |
 | --- | --- |
-| `src/app/` | The winit app: routes window events to keyboard, mouse, selection, pane, settings, review, SSH, and window modules; `window.rs` holds every renderer call |
-| `src/session/` | Panes (terminal + PTY), the workspace of tabs and splits, shell integration setup, session restore |
-| `src/ui/` | Window-free UI logic: chrome geometry, hit testing, search, command palette, Settings panel, notifications, selection, clipboard |
-| `src/render/` | Rendering. `text/`: fonts, bidi and row shaping; `row/`: shaped-row cache, hit testing, caret placement; `scene/`: CPU frame layout (block cards, cell quads, chrome shapes, overlays); `gpu/`: wgpu quad, shape, and glyphon text pipelines |
-| `src/blocks/`, `src/composer/`, `src/ai/` | OSC 133 command blocks and cards; multi-line Arabic-aware command composer with completions, highlighting, and linting; read-only local-agent AI |
-| `src/sidebar/`, `src/review/`, `src/projects/`, `src/layouts/`, `src/workflows/` | Workspace sidebar model, Git review panel, project switcher, named layouts, custom workflow commands |
-| `src/control/`, `src/remote/` | Control socket (`twitty ctl` + cmux compatibility), Claude Code hooks, persistent SSH tabs and `twitty-remote` daemon |
-| `src/terminal.rs` | `alacritty_terminal` wrapper: snapshots, scrollback, selection, search |
-| `src/input/` | Keyboard (legacy + kitty protocol), paste and mouse encoding; key routing; pointer state machines |
-| `src/layout.rs` | Split tree, pane and divider geometry, sidebar and tab strip layout |
-| `src/pty.rs` | Shell discovery and PTY I/O |
-| `src/color.rs` | Built-in themes (`twitty-dark`, `twitty-light`, and 8 others) and color resolution |
-| `src/config.rs` | `config.json` loading, clamping, warnings, and atomic saving |
+| `crates/twitty-core/` | Terminal VT state (`alacritty_terminal` isolated behind `vt.rs`), PTY, shell integration, Kitty graphics parser, command blocks, secret redaction, layout math, colors, bidi, and CPU row shaping |
+| `crates/twitty-style/` | Design tokens, card/panel spacing, and display metrics |
+| `crates/twitty-render/` | Row cache, block card and cell quads (undercurl/SGR 58), SDF shapes, `wgpu` quad/shape/image pipelines, and `glyphon` text rendering |
+| `crates/twitty-scene/` | CPU frame composition for panes, chrome, sidebar, composer, agent panel, review panel, settings, and overlays |
+| `crates/twitty-ui/` | Window-free UI state: config, commands, key/mouse input, palette, settings, context menus, composer, review, sidebar, agent panel, workflows, and projects |
+| `crates/twitty-ai/` | Local coding CLI and direct API providers (Claude, OpenAI, Gemini, Ollama), tool execution, journals, and prompt formatting |
+| `crates/twitty-store/` | Local SQLite database (history, memory, workflow index with FTS5) and OS keyring secret store |
+| `crates/twitty-control/` | Control socket protocol, `twitty ctl` CLI, cmux compatibility, Claude/`agy` hooks, and `twitty mcp` stdio server |
+| `crates/twitty-remote/` | Headless Linux `twitty-remote` daemon for persistent SSH sessions |
+| `src/` | `winit` application loop (`app/`), pane/workspace sessions (`session/`), GPU `Renderer` (`render/`), and binaries (`twitty`, `twitty-remote`) |
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit, [docs/adr/](docs/adr/) for design decisions, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+See [ARCHITECTURE.md](ARCHITECTURE.md), [docs/adr/](docs/adr/), and [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
-CI runs fmt, clippy and tests on Linux and Windows, checks the minimum Rust version (1.90), checks dependency licenses, builds Windows and Linux binaries, and audits dependencies. Pushing a `v*` tag publishes a release whose notes come from the matching section of [`CHANGELOG.md`](CHANGELOG.md).
+CI runs `fmt`, `clippy`, and tests on Linux and Windows, checks MSRV (1.90) and dependency licenses, and builds Linux and Windows release artifacts when a `v*` tag is pushed.
 
 ## License
 
-Twitty is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later). Releases up to 3.0.0 were licensed under MIT OR Apache-2.0; the change makes room for code taken from other open-source terminals.
+Twitty is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later). Releases up to 3.0.0 were licensed under MIT OR Apache-2.0.
 
-Twitty includes or adapts code from these projects, under their licenses (copies in [`licenses/`](licenses/)):
+Twitty includes or adapts code from these projects (license copies in [`licenses/`](licenses/)):
 
-- [cmux-gtk](https://github.com/douglas/cmux-gtk), AGPL-3.0-or-later ([`licenses/cmux-gtk.txt`](licenses/cmux-gtk.txt)), itself a Linux port of
+- [cmux-gtk](https://github.com/douglas/cmux-gtk), AGPL-3.0-or-later ([`licenses/cmux-gtk.txt`](licenses/cmux-gtk.txt)), a Linux port of
 - [cmux](https://github.com/manaflow-ai/cmux), GPL-3.0-or-later ([`licenses/cmux.txt`](licenses/cmux.txt)).
 - [Warp](https://github.com/warpdotdev/warp), AGPL-3.0 with its UI framework under MIT ([`licenses/warp-AGPL.txt`](licenses/warp-AGPL.txt), [`licenses/warp-MIT.txt`](licenses/warp-MIT.txt)).
 
-[`licenses/NOTICE.md`](licenses/NOTICE.md) lists which Twitty files contain code from each project.
-
-Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Twitty is licensed under AGPL-3.0-or-later.
-
-The licenses cover the code. The Twitty name and logo are not licensed for use by forks or derivative products.
+[`licenses/NOTICE.md`](licenses/NOTICE.md) lists which files derive from each project. Contributions submitted to Twitty are licensed under AGPL-3.0-or-later unless stated otherwise. The Twitty name and logo are not licensed for forks or derivative products.

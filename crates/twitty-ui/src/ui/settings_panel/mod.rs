@@ -98,6 +98,8 @@ pub struct SettingsOutcome {
     pub delete_secret: Option<String>,
     /// Clear in-memory agent panel session history.
     pub clear_agent_history: bool,
+    /// Run a zero-token connection test for the active AI provider (Settings -> AI).
+    pub test_ai_connection: bool,
     /// Open the Project Memory overlay (Settings -> AI -> Project memory).
     pub open_memory: bool,
     /// `config.commands` changed (Settings -> Commands): save and reload commands.
@@ -577,6 +579,18 @@ impl SettingsPanelState {
                 Some(AiTextField::OllamaUrl) => {
                     if push_bounded(&mut config.ai_ollama_url, text) {
                         outcome.ai_config_changed = true;
+                        outcome.redraw = true;
+                    }
+                }
+                Some(AiTextField::Model) => {
+                    if push_bounded(&mut self.ai.model_draft, text) {
+                        outcome.ai_config_changed |= self.ai.commit_model(config);
+                        outcome.redraw = true;
+                    }
+                }
+                Some(AiTextField::OpenAiBaseUrl) => {
+                    if push_bounded(&mut self.ai.openai_base_url_draft, text) {
+                        outcome.ai_config_changed |= self.ai.commit_openai_base_url(config);
                         outcome.redraw = true;
                     }
                 }

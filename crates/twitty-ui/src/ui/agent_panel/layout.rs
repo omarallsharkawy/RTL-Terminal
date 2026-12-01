@@ -43,6 +43,10 @@ pub struct AgentPanelView {
     pub hover: AgentPanelHit,
     pub available_clis: Vec<String>,
     pub active_cli: Option<String>,
+    /// True when docked on the left edge of the terminal area (inner divider on the right).
+    pub dock_left: bool,
+    /// Show header dock-flip (`⇄`) and new-session (`+`) controls in interactive desktop sessions.
+    pub show_panel_controls: bool,
 }
 
 impl AgentPanelView {
@@ -67,6 +71,8 @@ pub enum AgentPanelHit {
     Inside,
     Divider,
     Close,
+    NewSession,
+    FlipSide,
     Stop,
     SwitchCli,
     JumpToLatest,
@@ -118,6 +124,8 @@ pub struct AgentPanelLayout {
     pub border_line: Rect,
     pub header: Rect,
     pub close_button: Rect,
+    pub new_session_button: Option<Rect>,
+    pub flip_side_button: Option<Rect>,
     pub stop_button: Option<Rect>,
     pub cli_pill: Option<Rect>,
     pub usage_pill: Option<Rect>,
@@ -152,8 +160,8 @@ impl AgentPanelLayout {
         let pad = px(12.0).round();
         let gap = px(8.0).round();
 
-        // Inner edge divider + hairline border.
-        let (border_line, divider_hit, inner_x, inner_w) = if mirrored {
+        // Inner edge divider + hairline border (follows actual dock side: left vs right).
+        let (border_line, divider_hit, inner_x, inner_w) = if view.dock_left {
             let bx = panel.right() - border;
             let hit_w = px(DIVIDER_HIT_PX);
             (
@@ -178,7 +186,28 @@ impl AgentPanelLayout {
         let btn_side = px(24.0).min(header_h - px(4.0)).max(0.0);
         let btn_y = header.y + (header.h - btn_side) * 0.5;
         let close_logical = Rect::new(header.right() - pad - btn_side, btn_y, btn_side, btn_side);
-        let mut trail_left = close_logical.x - px(6.0);
+        let mut trail_left = close_logical.x - px(4.0);
+
+        let flip_logical =
+            if view.show_panel_controls && trail_left - btn_side > header.x + pad + px(72.0) {
+                let r = Rect::new(trail_left - btn_side, btn_y, btn_side, btn_side);
+                trail_left = r.x - px(4.0);
+                Some(r)
+            } else {
+                None
+            };
+
+        let new_session_logical = if view.show_panel_controls
+            && view.session.is_some()
+            && !view.is_running()
+            && trail_left - btn_side > header.x + pad + px(72.0)
+        {
+            let r = Rect::new(trail_left - btn_side, btn_y, btn_side, btn_side);
+            trail_left = r.x - px(6.0);
+            Some(r)
+        } else {
+            None
+        };
 
         let stop_logical = if view.is_running() {
             let stop_w = px(54.0).min((header.w * 0.22).max(btn_side));
@@ -201,24 +230,25 @@ impl AgentPanelLayout {
             r
         });
 
-        let cli_logical = if !view.is_running() && view.available_clis.len() > 1 {
-            let label = view
-                .active_cli
-                .as_deref()
-                .or_else(|| view.available_clis.first().map(String::as_str))
-                .unwrap_or("cli");
-            let w = ((label.chars().count() as f32 + 2.0) * px(6.4) + px(14.0))
-                .clamp(px(54.0), (header.w * 0.28).max(px(54.0)));
-            if trail_left - w > header.x + pad + px(64.0) {
-                let r = Rect::new(trail_left - w, btn_y, w, btn_side);
-                trail_left = r.x - px(6.0);
-                Some(r)
+        let cli_logical =
+            if !view.is_running() && (view.show_panel_controls || view.available_clis.len() > 1) {
+                let label = view
+                    .active_cli
+                    .as_deref()
+                    .or_else(|| view.available_clis.first().map(String::as_str))
+                    .unwrap_or("cli");
+                let w = ((label.chars().count() as f32 + 2.0) * px(6.4) + px(16.0))
+                    .clamp(px(58.0), (header.w * 0.42).max(px(58.0)));
+                if trail_left - w > header.x + pad + px(56.0) {
+                    let r = Rect::new(trail_left - w, btn_y, w, btn_side);
+                    trail_left = r.x - px(6.0);
+                    Some(r)
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
 
         let title_logical = Rect::new(
             header.x + pad,
@@ -228,6 +258,8 @@ impl AgentPanelLayout {
         );
 
         let close_button = view.language.mirror(close_logical, header);
+        let flip_side_button = flip_logical.map(|r| view.language.mirror(r, header));
+        let new_session_button = new_session_logical.map(|r| view.language.mirror(r, header));
         let stop_button = stop_logical.map(|r| view.language.mirror(r, header));
         let usage_pill = usage_logical.map(|r| view.language.mirror(r, header));
         let cli_pill = cli_logical.map(|r| view.language.mirror(r, header));
@@ -471,6 +503,8 @@ impl AgentPanelLayout {
             border_line,
             header,
             close_button,
+            new_session_button,
+            flip_side_button,
             stop_button,
             cli_pill,
             usage_pill,
@@ -500,6 +534,12 @@ impl AgentPanelLayout {
         }
         if self.close_button.contains(x, y) {
             return AgentPanelHit::Close;
+        }
+        if self.flip_side_button.is_some_and(|r| r.contains(x, y)) {
+            return AgentPanelHit::FlipSide;
+        }
+        if self.new_session_button.is_some_and(|r| r.contains(x, y)) {
+            return AgentPanelHit::NewSession;
         }
         if self.stop_button.is_some_and(|r| r.contains(x, y)) {
             return AgentPanelHit::Stop;
@@ -743,14 +783,22 @@ fn measure_card_height(
         title_h + px(8.0) + lines as f32 * mono_lh + px(14.0)
     } else {
         match &entry.step.kind {
-            StepKind::Plan { text } => {
-                let cap = if entry.expanded {
-                    24
-                } else {
-                    PLAN_COLLAPSED_LINES
-                };
-                let lines = estimate_wrapped_lines(text, inner_w, px(7.2), cap);
+            StepKind::UserMessage { text } => {
+                let lines = estimate_wrapped_lines(text, inner_w, px(7.2), 12);
                 title_h + px(4.0) + lines as f32 * line_h
+            }
+            StepKind::Plan { text } => {
+                if text.trim().is_empty() {
+                    title_h + px(2.0)
+                } else {
+                    let cap = if entry.expanded {
+                        24
+                    } else {
+                        PLAN_COLLAPSED_LINES
+                    };
+                    let lines = estimate_wrapped_lines(text, inner_w, px(7.2), cap);
+                    title_h + px(4.0) + lines as f32 * line_h
+                }
             }
             StepKind::Read { preview, .. } => {
                 let extra = if entry.expanded && !preview.is_empty() {

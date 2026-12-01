@@ -73,14 +73,16 @@ All packages inherit their version and Rust edition from the root manifest. The 
 
 | Package | Owns | Workspace dependencies |
 | --- | --- | --- |
-| `twitty-core` | Terminal and PTY, shell events, command blocks, secret redaction (`redact`), layout primitives, palette colors, bidi, and CPU-only row shaping | — |
-| `twitty-render` | Cell metrics and row caching, block card geometry, scene primitives, UI styling, and wgpu/glyphon pipelines | `twitty-core` |
-| `twitty-store` | Local SQLite storage (command history, project memory, Drive index with FTS5 and versioned migrations), background worker thread (`StoreHandle`), and OS keyring abstraction (`SecretStore`) | `twitty-core` |
-| `twitty-control` | Control sockets, wire formats, CLI, and Claude hook client | `twitty-core` |
-| `twitty-ai` | Agent selection, prompts, subprocess execution, consent, and AI response formats | `twitty-core`, `twitty-control` (UID lookup on Unix) |
-| `twitty-ui` | Everything about the interface that needs no window: config, the command table, key and mouse input, panel state and geometry (`ui`: palette, settings, menus, welcome, agent panel), the composer, review, sidebar, workflows, projects and remote bootstrap. Paths stay `twitty::ui::…` etc. through re-exports | `twitty-core`, `twitty-render` (styles, metrics), `twitty-ai`, `twitty-store`, `twitty-control` (UID lookup) |
-| `twitty-scene` | The frame on the CPU (`twitty::render::scene`): panes, chrome, sidebar and every overlay as quads, shapes and text runs | `twitty-core`, `twitty-render`, `twitty-ui`, `twitty-ai`, `twitty-store` |
-| `twitty` | Windows, sessions, the app (`app/`), the control socket's pane dispatch, the GPU `Renderer`, and the library facade | All seven members |
+| `twitty-core` | Terminal VT state (`alacritty_terminal` isolated behind `vt.rs`), PTY, shell events, Kitty graphics parser (`graphics.rs`), command blocks, secret redaction (`redact`), layout primitives, palette colors, bidi, and CPU-only row shaping | — |
+| `twitty-style` | Design tokens, card/panel spacing, and display metrics | `twitty-core` |
+| `twitty-render` | Row caching, block card and cell quads (undercurl/SGR 58), SDF shapes, and `wgpu`/`glyphon`/image pipelines | `twitty-core`, `twitty-style` |
+| `twitty-store` | Local SQLite storage (command history, project memory, workflow index with FTS5 and versioned migrations), background worker thread (`StoreHandle`), and OS keyring abstraction (`SecretStore`) | `twitty-core` |
+| `twitty-control` | Control sockets, wire formats, `twitty ctl` CLI, `twitty mcp` stdio server, and Claude/`agy` hook clients | `twitty-core` |
+| `twitty-remote` | Headless Linux `twitty-remote` daemon owning persistent login-shell PTYs and UTF-8/ANSI-aligned 256 KiB replay buffers | `twitty-core` |
+| `twitty-ai` | Local CLI and direct API providers (Claude, OpenAI, Gemini, Ollama), tool execution, session journals, consent, and response formats | `twitty-core`, `twitty-control` (UID lookup on Unix) |
+| `twitty-ui` | Window-free interface logic: config, command table, key/mouse input, panel state and geometry (`ui`: palette, settings, menus, welcome, agent panel), composer, review, sidebar, workflows, projects, and remote bootstrap | `twitty-core`, `twitty-style`, `twitty-render`, `twitty-ai`, `twitty-store`, `twitty-control` |
+| `twitty-scene` | CPU frame builder (`twitty::render::scene`): panes, chrome, sidebar, and overlays as quads, shapes, and text runs | `twitty-core`, `twitty-style`, `twitty-render`, `twitty-ui`, `twitty-ai`, `twitty-store` |
+| `twitty` | Windows, sessions, the `winit` app (`app/`), pane-level cmux dispatch, GPU `Renderer`, and library facade | All workspace members |
 
 `twitty-ui` and `twitty-scene` never reach into sessions, the control socket or the window;
 the compiler stops UI and drawing code from touching a PTY. The app
@@ -115,10 +117,8 @@ the rest are in `src/`.
 | `shell_integration.rs` | Parses the OSC signals shells and agents send (OSC 7 cwd, OSC 9/99/777 notifications, OSC 133/633 command marks) into bounded, cleaned `ShellEvent`s. | `links` |
 | `session/shell_setup.rs`, `assets/shell/`, `assets/bin/` | Injects Twitty's bash/zsh/fish integration scripts and private `claude` hook wrapper (`0700` dir) into shells it starts, without modifying user startup or Claude settings files. | — |
 | `session/restore.rs` | Versioned `session.json` saves tab order, splits, focus, sidebar, local pane directories and titles, and SSH session identities. Restores local shells and reattaches SSH panes. | `session`, `remote` |
-| `blocks/` | Command blocks: turns marks into a per-pane `BlockList` (prompt, command, output, exit, duration) anchored to absolute lines so blocks follow the text as it scrolls. | `shell_integration` |
-| `sidebar/` | The vertical tab sidebar model: one entry per tab with cwd, git branch (read from `.git/HEAD`, bounded), running state, last exit, agent status (`working`/`needs input`/`done`), listening ports and the latest notification. | `session` |
-| `blocks/` | Command blocks: turns marks into a per-pane `BlockList` (prompt, command, output, exit, duration) anchored to absolute lines so blocks follow the text as it scrolls, plus `blocks/cards.rs` for rounded card / floating toolbar geometry, hit testing, and newline-free rerun encoding. | `shell_integration`, `layout`, `render/metrics` |
-| `sidebar/` | The vertical tab sidebar model: one entry per tab with cwd, git branch (read from `.git/HEAD`, bounded), running state, last exit and the latest notification. | `session` |
+| `blocks/` | Command blocks: turns marks into a per-pane `BlockList` (prompt, command, output, exit, duration) anchored to absolute lines so blocks follow the text as it scrolls, plus `blocks/cards.rs` for rounded card / floating toolbar geometry, bookmarks, hit testing, and newline-free rerun encoding. | `shell_integration`, `layout`, `render/metrics` |
+| `sidebar/` | The vertical tab sidebar model: one entry per tab with cwd, git branch (read from `.git/HEAD`, bounded), running state, last exit, agent status (`working`/`needs input`/`done`), accent color tag, listening ports, and the latest notification. | `session` |
 | `notify.rs` | Desktop notifications through `notify-send` (argv, never a shell), throttled per pane. | — |
 | `ui/notifications.rs` | Bounded per-window notification history backing the top-bar unread badge, notification list, and `notification.list`/`clear` control methods. | `layout`, `shell_integration` |
 | `commands.rs`, `ui/palette.rs` | The command table (name, English title, shortcut, action) and the palette state with Arabic-aware matching. | `input` |
@@ -139,20 +139,11 @@ connects them to the winit window through the GPU context.
 
 `RowShaper::build_row` (in `crates/twitty-core/src/text/shaper.rs`):
 
-1. **Segments.** A row is cut at box-drawing/block cells (drawn as geometry, never as text) and
-   at runs of 8+ spaces, so TUI columns never bleed into each other. Short space runs stay inside
-   a segment so bidi sees whole phrases.
-2. **Direction marks.** A segment containing Arabic gets a leading LRM so the paragraph stays
-   left-to-right and prompts never jump to the other side; the Arabic phrase (first Arabic word
-   to the end of the segment) is laid out right to left, isolated with RLI…PDI after a prompt. Latin words and numbers inside Arabic are wrapped in LRI…PDI so `7abaf40` cannot be
-   torn into `7 … abaf40`. Neutrals after trailing Arabic get an RLM so `تم ✓` keeps the mark on
-   the Arabic side. See [ADR 0002](docs/adr/0002-direction-marks.md).
-3. **Shaping.** cosmic-text applies the Unicode bidi algorithm and Arabic joining.
-4. **Mapping back.** Each segment records the byte offset of every cell in the shaped text
-   (`cell_bytes`). From the glyph clusters, `render/row` derives each cell's visual x-extent,
-   which drives backgrounds, selection, underlines, the cursor and mouse hit testing.
-5. **Grid lock for fallbacks.** An LTR segment whose glyphs don't land exactly on their columns
-   (emoji, CJK, icon fonts with other advances) is reshaped cell by cell, pinned to the grid.
+1. **Segments.** A row is cut at box-drawing/block cells (drawn as geometry, never as text), background region boundaries, and runs of 8+ spaces so TUI columns never bleed into each other. Short space runs and active trailing spaces stay inside a segment so bidi sees whole phrases.
+2. **Direction marks & container-bounded alignment.** Segments containing Arabic apply UAX #9 shaping with `LRI…PDI` around embedded Latin words/numbers and `RLM` on trailing neutrals/spaces so `تم ✓` and `تمام ineeed ` keep trailing spaces on the Arabic side. When `rtl_align` applies (`auto` everywhere, or `primary` on the main screen), each standalone Arabic-first segment finds its enclosing horizontal container (full row, bordered TUI box, tinted panel, or sidebar) and right-aligns inside those bounds while keeping multi-column tables and Latin-led lines left-aligned. See [ADR 0002](docs/adr/0002-direction-marks.md).
+3. **Shaping.** `cosmic-text` applies the Unicode bidi algorithm and Arabic joining (plus optional OpenType ligatures on LTR runs).
+4. **Mapping back.** Each segment records the byte offset of every cell in the shaped text (`cell_bytes`). From the glyph clusters, `render/row` derives each cell's visual x-extent, which drives backgrounds, selection, underlines, the cursor, and mouse hit testing.
+5. **Grid lock for fallbacks.** An LTR segment whose glyphs don't land on their columns (emoji, CJK, icon fonts with other advances) is reshaped with plain ASCII runs coalesced and misaligned cells pinned to the grid.
 
 Shaped rows are cached per pane; a row is reshaped only when its cells, cursor, selection, search
 or link-hover state change.

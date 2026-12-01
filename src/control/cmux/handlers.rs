@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use serde_json::{json, Map, Value};
 
 use super::keys::{encode_key_name, MAX_KEY_MODS};
@@ -1081,4 +1081,145 @@ fn parse_optional_command(params: &Map<String, Value>) -> Result<Vec<String>, St
         return Err("'command' program name must not be empty".into());
     }
     Ok(out)
+}
+
+/// `block.list`: return recent shell command blocks in a pane.
+pub(super) fn handle_block_list(
+    host: &mut impl ControlHost,
+    id: Value,
+    params: &Map<String, Value>,
+) -> Response {
+    let explicit = match parse_optional_id(params, &["pane", "surface", "panel"]) {
+        Ok(v) => v,
+        Err(msg) => return Response::cmux_err(id, "invalid_params", msg),
+    };
+    let target = match explicit {
+        Some(pid) => PaneId(pid),
+        None => match host.ws().focused_id() {
+            Some(pid) => pid,
+            None => return Response::cmux_err(id, "not_found", "No focused pane"),
+        },
+    };
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(10usize, |n| (n as usize).clamp(1, 50));
+    let Some(pane) = host.ws().pane(target) else {
+        return Response::cmux_err(id, "not_found", format!("Unknown pane: {}", target.0));
+    };
+    let blocks: Vec<Value> = pane
+        .blocks
+        .blocks()
+        .rev()
+        .take(limit)
+        .map(|b| {
+            json!({
+                "id": b.id(),
+                "command": b.command.as_deref().map(|c| twitty_core::redact::redact(c).into_owned()),
+                "exit": b.exit,
+                "duration_ms": b.duration().map(|d| d.as_millis() as u64),
+                "bookmarked": b.bookmarked,
+                "finished": b.finished.is_some(),
+            })
+        })
+        .collect();
+    Response::ok(id, json!({ "pane": target.0, "blocks": blocks }))
+}
+
+/// `block.read`: return bounded, redacted command and output for a specific command block.
+pub(super) fn handle_block_read(
+    host: &mut impl ControlHost,
+    id: Value,
+    params: &Map<String, Value>,
+) -> Response {
+    let explicit = match parse_optional_id(params, &["pane", "surface", "panel"]) {
+        Ok(v) => v,
+        Err(msg) => return Response::cmux_err(id, "invalid_params", msg),
+    };
+    let Some(block_id) = params.get("block_id").and_then(Value::as_u64) else {
+        return Response::cmux_err(id, "invalid_params", "Missing integer 'block_id'");
+    };
+    let target = match explicit {
+        Some(pid) => PaneId(pid),
+        None => match host.ws().focused_id() {
+            Some(pid) => pid,
+            None => return Response::cmux_err(id, "not_found", "No focused pane"),
+        },
+    };
+    let Some(pane) = host.ws().pane(target) else {
+        return Response::cmux_err(id, "not_found", format!("Unknown pane: {}", target.0));
+    };
+    let Some(bt) = pane.blocks.block_text_by_id(block_id, &pane.terminal) else {
+        return Response::cmux_err(id, "not_found", format!("Unknown block: {block_id}"));
+    };
+    let bounded = bound_read_text(&bt.output, 32 * 1024);
+    let redacted_out = twitty_core::redact::redact(&bounded).into_owned();
+    let redacted_cmd = bt
+        .command
+        .as_deref()
+        .map(|c| twitty_core::redact::redact(c).into_owned());
+    Response::ok(
+        id,
+        json!({
+            "pane": target.0,
+            "block_id": block_id,
+            "command": redacted_cmd,
+            "exit": bt.exit,
+            "output": redacted_out,
+        }),
+    )
+}
+
+/// `memory.search`: search approved Twitty Project Memory entries for a project.
+pub(super) fn handle_memory_search(
+    host: &mut impl ControlHost,
+    id: Value,
+    params: &Map<String, Value>,
+) -> Response {
+    let Some(query) = params
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::cmux_err(id, "invalid_params", "Missing non-empty 'query'");
+    };
+    let cwd = match parse_optional_cwd(params) {
+        Ok(c) => c,
+        Err(msg) => return Response::cmux_err(id, "invalid_params", msg),
+    };
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(8usize, |n| (n as usize).clamp(1, 20));
+    match host.memory_search(query, cwd.as_deref(), limit) {
+        Ok(val) => Response::ok(id, val),
+        Err(msg) => Response::cmux_err(id, "internal_error", msg),
+    }
+}
+
+/// `memory.remember`: save a redacted fact to Twitty Project Memory.
+pub(super) fn handle_memory_remember(
+    host: &mut impl ControlHost,
+    id: Value,
+    params: &Map<String, Value>,
+) -> Response {
+    let Some(text) = params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::cmux_err(id, "invalid_params", "Missing non-empty 'text'");
+    };
+    let project_root = params
+        .get("project_root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\0'))
+        .map(PathBuf::from);
+    match host.memory_remember(project_root.as_deref(), text) {
+        Ok(val) => Response::ok(id, val),
+        Err(msg) => Response::cmux_err(id, "internal_error", msg),
+    }
 }

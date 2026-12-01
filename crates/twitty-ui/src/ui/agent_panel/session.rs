@@ -166,6 +166,7 @@ impl StepEntry {
                     Vec::new()
                 }
             }
+            StepKind::UserMessage { .. } => Vec::new(),
             StepKind::Message { .. } => vec![CardButton::Copy],
             StepKind::Denied { .. } => Vec::new(),
         }

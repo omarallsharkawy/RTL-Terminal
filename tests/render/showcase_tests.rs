@@ -123,10 +123,14 @@ fn render(
     });
     let chrome = ChromeView {
         layout: &window,
-        top: TopBarLayout::new(window.top_bar, scale, diff).with_language(language),
+        top: TopBarLayout::new_with_agent(window.top_bar, scale, diff, Some("codex"))
+            .with_language(language),
         diff,
         unread: 1,
         sidebar_visible: true,
+        agent_open: false,
+        composer_open: false,
+        active_cli: Some("codex"),
         hover: None,
         hover_tab: None,
         language,

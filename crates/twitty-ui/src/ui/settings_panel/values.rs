@@ -45,6 +45,11 @@ pub fn read_segmented_index(setting: SettingId, config: &TwittyConfig) -> usize 
             crate::composer::ComposerMode::OnDemand => 1,
             crate::composer::ComposerMode::Always => 2,
         },
+        SettingId::RtlAlign => match config.rtl_align.as_str() {
+            "primary" => 1,
+            "left" => 2,
+            _ => 0,
+        },
         _ => 0,
     }
 }
@@ -73,6 +78,10 @@ pub fn write_segmented_index(setting: SettingId, index: usize, config: &mut Twit
             config.composer = opt.value.to_owned();
             true
         }
+        SettingId::RtlAlign if config.rtl_align != opt.value => {
+            config.rtl_align = opt.value.to_owned();
+            true
+        }
         _ => false,
     }
 }
@@ -82,6 +91,7 @@ pub fn read_slider_value(setting: SettingId, config: &TwittyConfig) -> f32 {
         SettingId::FontSize => config.font_size,
         SettingId::BackgroundOpacity => config.background_opacity,
         SettingId::SidebarWidth => config.sidebar_width,
+        SettingId::ScrollbackLines => config.scrollback_lines as f32,
         SettingId::AiTimeout => config.ai_timeout_secs as f32,
         _ => 0.0,
     }
@@ -111,6 +121,18 @@ pub fn write_slider_value(setting: SettingId, value: f32, config: &mut TwittyCon
             let next = value.round().clamp(5.0, 300.0) as u64;
             if config.ai_timeout_secs != next {
                 config.ai_timeout_secs = next;
+                true
+            } else {
+                false
+            }
+        }
+        SettingId::ScrollbackLines => {
+            let next = (value.round() as usize).clamp(
+                twitty_core::terminal::MIN_SCROLLBACK_LINES,
+                twitty_core::terminal::MAX_SCROLLBACK_LINES,
+            );
+            if config.scrollback_lines != next {
+                config.scrollback_lines = next;
                 true
             } else {
                 false

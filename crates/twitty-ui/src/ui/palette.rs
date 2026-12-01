@@ -186,6 +186,23 @@ impl PaletteState {
         self.selected = 0;
     }
 
+    /// Move selection by `delta` rows (`> 0` down, `< 0` up), clamped to `0..len` without wrap.
+    /// Returns `true` when the selection changed.
+    pub fn scroll_by(&mut self, len: usize, delta: isize) -> bool {
+        if len == 0 || delta == 0 {
+            return false;
+        }
+        let max = (len - 1) as isize;
+        let current = self.selected.min(len - 1) as isize;
+        let next = (current + delta).clamp(0, max) as usize;
+        if next != self.selected {
+            self.selected = next;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Handle one key press while commands are listed. `text` is what the key typed, if
     /// anything.
     pub fn key(
@@ -252,6 +269,12 @@ impl PaletteState {
                     let n = results.len();
                     self.selected = (self.selected.min(n - 1) + n - 1) % n;
                 }
+            }
+            Key::Named(NamedKey::PageDown) => {
+                self.scroll_by(results.len(), MAX_RESULTS as isize);
+            }
+            Key::Named(NamedKey::PageUp) => {
+                self.scroll_by(results.len(), -(MAX_RESULTS as isize));
             }
             Key::Named(NamedKey::Backspace) => {
                 if modifiers.control_key() {

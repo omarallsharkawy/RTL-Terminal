@@ -78,6 +78,17 @@ impl App {
         self.sync_settings();
     }
 
+    /// Open Settings directly to the AI tab.
+    pub(super) fn open_settings_ai(&mut self) {
+        if self.settings.is_none() {
+            self.open_settings();
+        }
+        if let Some(panel) = self.settings.as_mut() {
+            panel.select_section(crate::ui::settings_panel::SettingsSection::Ai, &self.config);
+        }
+        self.sync_settings();
+    }
+
     fn spawn_settings_ai_probe(&mut self) {
         self.settings_probe_gen = self.settings_probe_gen.wrapping_add(1);
         let generation = self.settings_probe_gen;
@@ -396,6 +407,39 @@ impl App {
             self.agent_panel.state.clear_history();
             self.sync_agent_needs_input();
         }
+        if outcome.test_ai_connection {
+            self.settings_probe_gen = self.settings_probe_gen.wrapping_add(1);
+            let generation = self.settings_probe_gen;
+            let app_config = self.config.clone();
+            let proxy = self.proxy.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("twitty-ai-test".into())
+                .spawn(move || {
+                    let detected = crate::ui::settings_ai::detect_cli_agents_on_path();
+                    let keyring = twitty_store::SystemSecretStore::new();
+                    let saved_keys = probe_keyring_flags(&keyring);
+                    let engine_cfg = crate::ui::settings_ai::engine_config(
+                        &app_config,
+                        &detected,
+                        |account| matches!(keyring.get(account), Ok(Some(v)) if !v.is_empty()),
+                    );
+                    let notice = match twitty_ai::engine::test_connection(&engine_cfg, &keyring) {
+                        Ok(msg) => Some((false, msg)),
+                        Err(err) => Some((true, err)),
+                    };
+                    let _ = proxy.send_event(AppEvent::SettingsAiProbed {
+                        generation,
+                        detected_cli_agents: detected,
+                        saved_keys,
+                        external_themes: None,
+                        notice,
+                        restart_engine: false,
+                    });
+                })
+            {
+                tracing::warn!("twitty ai test thread failed to start: {err}");
+            }
+        }
         if outcome.keybindings_changed {
             self.keybindings =
                 std::sync::Arc::new(KeyBindings::from_config(&self.config.keybindings));
@@ -409,6 +453,16 @@ impl App {
             || outcome.ai_config_changed
             || outcome.commands_changed
         {
+            let is_dark = {
+                let bg = self.config.palette().background;
+                (0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b) < 0.5
+            };
+            let ids: Vec<PaneId> = self.ws.panes().map(|p| p.id).collect();
+            for id in ids {
+                if let Some(pane) = self.ws.pane_mut(id) {
+                    pane.terminal.set_dark_theme(is_dark);
+                }
+            }
             let mut needs_layout = self
                 .window
                 .set_appearance(Appearance::from_config(&self.config));
@@ -432,6 +486,8 @@ impl App {
                     | SettingId::TopBar
                     | SettingId::PaneHeaders
                     | SettingId::BlockCards
+                    | SettingId::FontLigatures
+                    | SettingId::RtlAlign
                     | SettingId::ReduceMotion => {}
                     SettingId::UiLanguage => {
                         let lang = self
@@ -475,6 +531,7 @@ impl App {
                     | SettingId::ClaudeHooks
                     | SettingId::CmuxCompat
                     | SettingId::AgentCommand
+                    | SettingId::ScrollbackLines
                     | SettingId::ProjectMemory
                     | SettingId::CopyConfigPath => {}
                 }

@@ -1,8 +1,8 @@
 //! Mouse decisions that need no window: click counting, wheel accumulation, and which
 //! buttons and motions are reported to the program.
 
-use alacritty_terminal::term::TermMode;
 use std::time::{Duration, Instant};
+use twitty_core::vt::TermMode;
 use winit::event::{MouseButton, MouseScrollDelta};
 
 /// Clicks closer together than this (on the same cell) count as double/triple clicks.

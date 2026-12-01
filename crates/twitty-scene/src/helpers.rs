@@ -1,9 +1,9 @@
 //! Shared color, rect, and text-bounds helpers used across `twitty-scene` modules.
 
-use alacritty_terminal::vte::ansi::Rgb;
 use glyphon::TextBounds;
 use twitty_core::color::Rgba;
 use twitty_core::layout::Rect;
+use twitty_core::vt::Rgb;
 
 /// Convert a normalized `Rgba` color into 8-bit `Rgb`.
 pub(crate) fn rgb8(c: Rgba) -> Rgb {

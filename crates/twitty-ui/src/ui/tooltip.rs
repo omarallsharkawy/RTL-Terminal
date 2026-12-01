@@ -23,8 +23,17 @@ impl TipTarget {
     pub fn label(self) -> Option<(&'static str, Option<&'static str>)> {
         Some(match self {
             TipTarget::Chrome(action) => match action {
-                ChromeAction::Sidebar => (t("Show or hide the sidebar"), Some("sidebar.toggle")),
+                ChromeAction::Sidebar => (
+                    t("Show or hide sidebar (right-click: all panels)"),
+                    Some("sidebar.toggle"),
+                ),
                 ChromeAction::Diff => (t("Review changes"), Some("review.toggle")),
+                ChromeAction::Agent => (
+                    t("Agent panel (right-click to switch CLI)"),
+                    Some("agent.panel"),
+                ),
+                ChromeAction::Composer => (t("Command composer"), Some("composer.open")),
+                ChromeAction::Settings => (t("Settings"), Some("settings.open")),
                 ChromeAction::Notifications => (t("Notifications"), Some("notifications.list")),
                 ChromeAction::NewTab => (t("New tab"), Some("tab.new")),
                 ChromeAction::NewSsh => (t("Connect via SSH…"), Some("ssh.connect")),
@@ -37,6 +46,7 @@ impl TipTarget {
             },
             TipTarget::Block(button) => match button {
                 BlockButton::ExplainError => (t("Explain error"), Some("ai.explain-error")),
+                BlockButton::Bookmark => (t("Bookmark block"), Some("block.toggle-bookmark")),
                 BlockButton::CopyCommand => (t("Copy command"), None),
                 BlockButton::CopyOutput => (t("Copy output"), Some("block.copy-output")),
                 BlockButton::AskAgent => (t("Ask an agent about this"), Some("agent.ask")),

@@ -1,7 +1,7 @@
 //! Pointer events: hover and link underlines, presses on tabs, dividers and panes, mouse
 //! reporting to programs, divider dragging, and the wheel.
 
-use alacritty_terminal::term::TermMode;
+use crate::vt::TermMode;
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::ModifiersState;
 use winit::window::CursorIcon;
@@ -39,8 +39,27 @@ impl App {
         if self.route_modal_motion(x, y) {
             return;
         }
+        if self.dragging_sidebar_divider {
+            if let Some(width) = self.window.sidebar_width_from_drag(x) {
+                if self.window.set_sidebar_width(width) {
+                    self.apply_layout();
+                }
+            }
+            self.window.set_cursor_icon(CursorIcon::ColResize);
+            return;
+        }
         if let Some(divider) = self.pointer.drag.clone() {
             self.drag_divider_to(&divider);
+            return;
+        }
+        if self.pointer.capture.is_none()
+            && self
+                .window
+                .sidebar_divider_rect(&self.ws)
+                .is_some_and(|r| r.contains(x, y))
+        {
+            self.window.set_chrome_hover(None, None);
+            self.window.set_cursor_icon(CursorIcon::ColResize);
             return;
         }
         let hit = self.window.hit_test(&self.ws, x, y);
@@ -151,8 +170,37 @@ impl App {
         };
         let target = if pressed {
             let (x, y) = self.pointer.pos;
+            if button == MouseButton::Left
+                && self.pointer.capture.is_none()
+                && self.pointer.drag.is_none()
+                && self
+                    .window
+                    .sidebar_divider_rect(&self.ws)
+                    .is_some_and(|r| r.contains(x, y))
+            {
+                self.dragging_sidebar_divider = true;
+                self.window.set_cursor_icon(CursorIcon::ColResize);
+                return false;
+            }
             let hit = self.window.hit_test(&self.ws, x, y);
             if let Hit::Chrome(action) = hit {
+                if button == MouseButton::Right
+                    && action == ChromeAction::Sidebar
+                    && self.pointer.capture.is_none()
+                    && self.pointer.drag.is_none()
+                {
+                    self.toggle_all_side_panels();
+                    return false;
+                }
+                if button == MouseButton::Right
+                    && action == ChromeAction::Agent
+                    && self.pointer.capture.is_none()
+                    && self.pointer.drag.is_none()
+                {
+                    let (x, y) = self.pointer.pos;
+                    self.open_ai_picker_menu((x as f32, y as f32));
+                    return false;
+                }
                 return button == MouseButton::Left
                     && self.pointer.capture.is_none()
                     && self.pointer.drag.is_none()
@@ -201,6 +249,13 @@ impl App {
                 PressTarget::None => None,
             }
         } else {
+            if button == MouseButton::Left && self.dragging_sidebar_divider {
+                self.dragging_sidebar_divider = false;
+                self.config.sidebar_width = self.window.sidebar_width();
+                self.schedule_config_save();
+                self.refresh_pointer_hover();
+                return false;
+            }
             if button == MouseButton::Left {
                 if let Some(index) = self.window.sidebar_drop(&self.ws, self.pointer.pos) {
                     if self.ws.move_active_tab(index) {
@@ -221,6 +276,9 @@ impl App {
             ChromeAction::Sidebar => self.run_command("sidebar.toggle"),
             ChromeAction::Search => self.run_command("palette.open"),
             ChromeAction::Diff => self.run_command("review.toggle"),
+            ChromeAction::Agent => self.run_command("agent.panel"),
+            ChromeAction::Composer => self.run_command("composer.open"),
+            ChromeAction::Settings => self.run_command("settings.open"),
             ChromeAction::Notifications => self.run_command("notifications.list"),
             ChromeAction::NewTab => self.run_command("tab.new"),
             ChromeAction::NewSsh => self.run_command("ssh.connect"),
@@ -276,21 +334,19 @@ impl App {
             self.on_settings_wheel(delta);
             return;
         }
-        if self.palette_open() {
-            return;
-        }
         let line_height = self.window.line_height().unwrap_or(20.0);
         let lines = wheel_lines(delta, line_height);
         if !lines.is_finite() || lines == 0.0 {
             return;
         }
+        if self.palette_open() {
+            self.on_palette_wheel(lines);
+            return;
+        }
         if self.block_ai_wheel(lines) {
             return;
         }
-        if self
-            .composer_cursor(self.pointer.pos.0, self.pointer.pos.1)
-            .is_some()
-        {
+        if self.on_composer_wheel(lines) {
             return;
         }
         if self.review_wheel(lines) {
@@ -600,6 +656,21 @@ impl App {
         match button {
             BlockButton::ExplainError => {
                 self.analyze_failed_block(id, block_id, crate::ai::BlockAiMode::Explain);
+            }
+            BlockButton::Bookmark => {
+                if let Some(bookmarked) = self
+                    .ws
+                    .pane_mut(id)
+                    .and_then(|p| p.blocks.toggle_bookmark(block_id))
+                {
+                    let msg = if bookmarked {
+                        crate::ui::chrome::t("Block bookmarked")
+                    } else {
+                        crate::ui::chrome::t("Bookmark removed")
+                    };
+                    self.toast(crate::ui::toast::ToastKind::Info, msg);
+                    self.window.request_redraw();
+                }
             }
             BlockButton::CopyCommand => {
                 let cmd = self

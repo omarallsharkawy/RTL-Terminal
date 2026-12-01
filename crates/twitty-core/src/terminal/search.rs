@@ -28,14 +28,74 @@ pub(super) struct SearchState {
 /// Stop counting beyond this many matches.
 const MAX_COUNTED_MATCHES: usize = 100_000;
 
-/// Case-insensitive literal pattern for `query`.
+/// Arabic tashkeel (harakat, shadda, sukun, superscript alef) and tatweel.
+fn is_arabic_mark(c: char) -> bool {
+    matches!(c, '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{0640}')
+}
+
+fn is_arabic_letter(c: char) -> bool {
+    matches!(c, '\u{0621}'..='\u{064A}' | '\u{066E}'..='\u{06D3}')
+}
+
+fn push_search_char(c: char, pattern: &mut String) {
+    if is_arabic_mark(c) {
+        return;
+    }
+    match c {
+        // Alef variants (plain, hamza above/below, madda, wasla)
+        '\u{0627}' | '\u{0623}' | '\u{0625}' | '\u{0622}' | '\u{0671}' => {
+            pattern.push_str(
+                "[\u{0627}\u{0623}\u{0625}\u{0622}\u{0671}][\u{064B}-\u{065F}\u{0670}\u{0640}]*",
+            );
+        }
+        // Heh / teh marbuta
+        '\u{0647}' | '\u{0629}' => {
+            pattern.push_str("[\u{0647}\u{0629}][\u{064B}-\u{065F}\u{0670}\u{0640}]*");
+        }
+        // Yeh / alef maksura / yeh with hamza
+        '\u{064A}' | '\u{0649}' | '\u{0626}' => {
+            pattern.push_str("[\u{064A}\u{0649}\u{0626}][\u{064B}-\u{065F}\u{0670}\u{0640}]*");
+        }
+        // Waw / waw with hamza
+        '\u{0648}' | '\u{0624}' => {
+            pattern.push_str("[\u{0648}\u{0624}][\u{064B}-\u{065F}\u{0670}\u{0640}]*");
+        }
+        c if is_arabic_letter(c) => {
+            pattern.push(c);
+            pattern.push_str("[\u{064B}-\u{065F}\u{0670}\u{0640}]*");
+        }
+        c => {
+            if "\\.+*?()|[]{}^$#&-~".contains(c) {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+    }
+}
+
+/// Case-insensitive, Arabic-folding literal pattern for `query`.
+///
+/// Matches Arabic regardless of tashkeel/tatweel, alef/hamza variants, teh marbuta/heh,
+/// alef maksura/yeh, and presentation forms (consistent with `search.all`).
 fn literal_pattern(query: &str) -> String {
     let mut pattern = String::from("(?i)");
     for c in query.chars() {
-        if "\\.+*?()|[]{}^$#&-~".contains(c) {
-            pattern.push('\\');
+        if matches!(c, '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}') {
+            unicode_normalization::char::decompose_compatible(c, |d| {
+                push_search_char(d, &mut pattern);
+            });
+        } else {
+            push_search_char(c, &mut pattern);
         }
-        pattern.push(c);
+    }
+    if pattern == "(?i)" {
+        // Query was only tashkeel/tatweel; fall back to exact literal matching.
+        for c in query.chars() {
+            if "\\.+*?()|[]{}^$#&-~".contains(c) {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
     }
     pattern
 }
