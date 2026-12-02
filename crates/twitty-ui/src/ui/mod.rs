@@ -5,6 +5,7 @@ pub mod chrome;
 pub mod clipboard;
 pub mod context_menu;
 pub mod git_diff;
+pub mod hints;
 pub mod hit;
 pub mod layers;
 pub mod memory_panel;

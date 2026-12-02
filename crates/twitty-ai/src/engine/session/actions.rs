@@ -29,6 +29,7 @@ fn changed() -> &'static str {
 pub(super) enum Action {
     Read { tool: Tool, resolved: PathBuf },
     Command,
+    SendKeys(String),
     Patch(Patch),
     Fact,
 }
@@ -57,6 +58,32 @@ impl Session {
             return self.propose_read(call, tool.clone(), kind, target, path, events);
         }
         match tool {
+            Tool::ReadTerminal { lines } => {
+                let count = lines
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(60)
+                    .clamp(10, 200);
+                let card = self.add(
+                    StepKind::Read {
+                        tool: ReadTool::ReadTerminal,
+                        target: if self.is_remote {
+                            "SSH terminal".into()
+                        } else {
+                            "terminal".into()
+                        },
+                        preview: String::new(),
+                    },
+                    StepStatus::Running,
+                    events,
+                );
+                let _ = events.send(AgentEvent::ReadTerminal {
+                    session: self.id,
+                    step: card.id,
+                    lines: count,
+                });
+                self.pending = Some(Pending::TerminalRead { card, call });
+            }
             Tool::RunCommand { command, reason } => {
                 let kind = StepKind::Command {
                     command: command.clone(),
@@ -74,6 +101,67 @@ impl Session {
                     }
                 }
             }
+            Tool::SendTerminalKeys { keys, reason } => {
+                let cleaned_keys = bounded(&clean(&keys), 128).trim().to_owned();
+                if cleaned_keys.is_empty() {
+                    self.result(call, invalid_tool());
+                    return;
+                }
+                let kind = StepKind::Command {
+                    command: format!("keys: {cleaned_keys}"),
+                    cwd: self.cwd.clone(),
+                    reason: bounded(&clean(&reason), 1024).into(),
+                    after_untrusted_data: self.tainted,
+                };
+                if config.command_approval == crate::engine::CommandApprovalMode::AlwaysAllow {
+                    let card = self.add(kind, StepStatus::Running, events);
+                    self.dispatch_keys(card, call, cleaned_keys, events);
+                } else {
+                    self.wait(call, kind, Action::SendKeys(cleaned_keys), events);
+                }
+            }
+            Tool::EditFile {
+                path,
+                target,
+                replacement,
+                reason,
+            } => match tools::synthesize_edit_patch(&self.root, &path, &target, &replacement) {
+                Ok(diff) => match Patch::validate(&self.root, &diff) {
+                    Ok(patch) => {
+                        let kind = StepKind::Patch {
+                            files: patch.files(),
+                            diff,
+                            reason: bounded(&clean(&reason), 1024).into(),
+                        };
+                        self.wait(call, kind, Action::Patch(patch), events);
+                    }
+                    Err(PatchError::Policy(reason)) => self.deny(call, "edit_file", reason, events),
+                    Err(error) => {
+                        let message = patch_message(&error);
+                        self.add(
+                            StepKind::Message {
+                                text: message.into(),
+                            },
+                            StepStatus::Failed(message.into()),
+                            events,
+                        );
+                        self.result(call, message);
+                    }
+                },
+                Err(tools::EditPatchError::Policy(reason)) => {
+                    self.deny(call, "edit_file", reason, events)
+                }
+                Err(tools::EditPatchError::Message(message)) => {
+                    self.add(
+                        StepKind::Message {
+                            text: message.clone(),
+                        },
+                        StepStatus::Failed(message.clone()),
+                        events,
+                    );
+                    self.result(call, &message);
+                }
+            },
             Tool::ApplyPatch { diff, reason } => match Patch::validate(&self.root, &diff) {
                 Ok(patch) => {
                     let kind = StepKind::Patch {
@@ -190,7 +278,18 @@ impl Session {
             .get(&self.root)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        policy::command(&self.root, &self.cwd, command, prefixes, self.tainted)
+        policy::command_with_options(
+            &self.root,
+            &self.cwd,
+            command,
+            prefixes,
+            self.tainted,
+            policy::PolicyOptions {
+                command_approval: config.command_approval,
+                sudo_policy: config.sudo_policy,
+                is_remote: self.is_remote,
+            },
+        )
     }
 
     fn deny(&mut self, call: ToolCall, what: &str, reason: DenyReason, events: &Events) {
@@ -323,6 +422,17 @@ impl Session {
                 self.update(&card, events);
                 self.dispatch(card, call, edited, events);
             }
+            (Action::SendKeys(keys), Decision::Approve) => {
+                card.status = StepStatus::Running;
+                self.update(&card, events);
+                self.dispatch_keys(card, call, keys, events);
+            }
+            (Action::SendKeys(_), Decision::ApproveEdited(keys)) => {
+                let keys = bounded(&clean(&keys), 128).trim().to_owned();
+                card.status = StepStatus::Running;
+                self.update(&card, events);
+                self.dispatch_keys(card, call, keys, events);
+            }
             (Action::Patch(mut patch), decision) => {
                 let edited = if let Decision::ApproveEdited(diff) = decision {
                     match Patch::validate(&self.root, &diff) {
@@ -389,7 +499,9 @@ impl Session {
             self.fail(card, call, journal_error(), events);
             return;
         }
-        if self.cwd.canonicalize().ok().as_ref() != Some(&self.cwd) || !self.cwd.is_dir() {
+        if !self.is_remote
+            && (self.cwd.canonicalize().ok().as_ref() != Some(&self.cwd) || !self.cwd.is_dir())
+        {
             self.fail(card, call, folder_error(), events);
             return;
         }
@@ -408,6 +520,48 @@ impl Session {
             cwd: cwd.clone(),
         });
         self.pending = Some(Pending::Command { card, call, edited });
+    }
+
+    fn dispatch_keys(&mut self, card: Step, call: ToolCall, keys: String, events: &Events) {
+        self.record(json!({"event":"send_keys","step":card.id.0,"keys":keys}));
+        if !self.journal_ok {
+            self.fail(card, call, journal_error(), events);
+            return;
+        }
+        let _ = events.send(AgentEvent::SendTerminalKeys {
+            session: self.id,
+            step: card.id,
+            keys,
+        });
+        self.pending = Some(Pending::Command {
+            card,
+            call,
+            edited: false,
+        });
+    }
+
+    pub(in crate::engine) fn terminal_snapshot(
+        &mut self,
+        step: StepId,
+        label: &str,
+        text: &str,
+        events: &Events,
+    ) {
+        if !matches!(&self.pending, Some(Pending::TerminalRead { card, .. }) if card.id == step) {
+            return;
+        }
+        let Some(Pending::TerminalRead { mut card, call }) = self.pending.take() else {
+            return;
+        };
+        let cleaned = bounded(&clean(text), MAX_READ_BYTES).to_owned();
+        card.kind = StepKind::Read {
+            tool: ReadTool::ReadTerminal,
+            target: clean(label),
+            preview: bounded(&cleaned, 4096).into(),
+        };
+        card.status = StepStatus::Done;
+        self.update(&card, events);
+        self.result(call, &cleaned);
     }
 
     pub(in crate::engine) fn command_finished(

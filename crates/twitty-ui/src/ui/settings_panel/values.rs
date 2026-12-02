@@ -50,6 +50,32 @@ pub fn read_segmented_index(setting: SettingId, config: &TwittyConfig) -> usize 
             "left" => 2,
             _ => 0,
         },
+        SettingId::AgentPanelSide => match config.agent_panel_side.as_str() {
+            "left" => 1,
+            "right" => 2,
+            _ => 0,
+        },
+        SettingId::ComposerInputMode => match config.composer_default_input_mode.as_str() {
+            "ai" => 1,
+            "agent" => 2,
+            _ => 0,
+        },
+        SettingId::AiCommandApproval => match config.ai_command_approval.as_str() {
+            "readonly-auto" => 1,
+            "always-allow" => 2,
+            _ => 0,
+        },
+        SettingId::AiSudoPolicy => match config.ai_sudo_policy.as_str() {
+            "ask" => 1,
+            "allow" => 2,
+            _ => 0,
+        },
+        SettingId::AiScreenLines => match config.ai_include_screen_lines {
+            0 => 0,
+            1..=30 => 1,
+            31..=60 => 2,
+            _ => 3,
+        },
         _ => 0,
     }
 }
@@ -82,6 +108,31 @@ pub fn write_segmented_index(setting: SettingId, index: usize, config: &mut Twit
             config.rtl_align = opt.value.to_owned();
             true
         }
+        SettingId::AgentPanelSide if config.agent_panel_side != opt.value => {
+            config.agent_panel_side = opt.value.to_owned();
+            true
+        }
+        SettingId::ComposerInputMode if config.composer_default_input_mode != opt.value => {
+            config.composer_default_input_mode = opt.value.to_owned();
+            true
+        }
+        SettingId::AiCommandApproval if config.ai_command_approval != opt.value => {
+            config.ai_command_approval = opt.value.to_owned();
+            true
+        }
+        SettingId::AiSudoPolicy if config.ai_sudo_policy != opt.value => {
+            config.ai_sudo_policy = opt.value.to_owned();
+            true
+        }
+        SettingId::AiScreenLines => {
+            let next = opt.value.parse::<usize>().unwrap_or(40);
+            if config.ai_include_screen_lines != next {
+                config.ai_include_screen_lines = next;
+                true
+            } else {
+                false
+            }
+        }
         _ => false,
     }
 }
@@ -89,6 +140,8 @@ pub fn write_segmented_index(setting: SettingId, index: usize, config: &mut Twit
 pub fn read_slider_value(setting: SettingId, config: &TwittyConfig) -> f32 {
     match setting {
         SettingId::FontSize => config.font_size,
+        SettingId::WindowPadding => config.window_padding,
+        SettingId::LineHeightScale => config.line_height_scale,
         SettingId::BackgroundOpacity => config.background_opacity,
         SettingId::SidebarWidth => config.sidebar_width,
         SettingId::ScrollbackLines => config.scrollback_lines as f32,
@@ -103,6 +156,24 @@ pub fn write_slider_value(setting: SettingId, value: f32, config: &mut TwittyCon
             let next = clamp_font_size(value);
             if (config.font_size - next).abs() > 1e-4 {
                 config.font_size = next;
+                true
+            } else {
+                false
+            }
+        }
+        SettingId::WindowPadding => {
+            let next = value.clamp(0.0, 32.0).round();
+            if (config.window_padding - next).abs() > 1e-4 {
+                config.window_padding = next;
+                true
+            } else {
+                false
+            }
+        }
+        SettingId::LineHeightScale => {
+            let next = (value.clamp(0.85, 1.40) * 100.0).round() / 100.0;
+            if (config.line_height_scale - next).abs() > 1e-4 {
+                config.line_height_scale = next;
                 true
             } else {
                 false
@@ -194,6 +265,7 @@ pub fn is_text_setting(setting: SettingId) -> bool {
 /// Saved value of a text-field setting, as shown in its field.
 pub fn read_text(setting: SettingId, config: &TwittyConfig) -> String {
     match setting {
+        SettingId::ShellProgram => config.shell_program.clone().unwrap_or_default(),
         SettingId::AgentCommand => config.agent_command.clone().unwrap_or_default(),
         SettingId::ProjectRoots => config.project_roots.join(", "),
         SettingId::ColorAnsi => config
@@ -299,6 +371,15 @@ pub(super) fn draft_matches(setting: SettingId, draft: &str, config: &TwittyConf
 /// Save `value` into a text-field setting; true when the config changed.
 pub fn write_text(setting: SettingId, value: &str, config: &mut TwittyConfig) -> bool {
     match setting {
+        SettingId::ShellProgram => {
+            let cleaned = crate::shell_integration::clean_text(value, MAX_INPUT_CHARS);
+            let next = (!cleaned.trim().is_empty()).then(|| cleaned.trim().to_owned());
+            if config.shell_program != next {
+                config.shell_program = next;
+                return true;
+            }
+            false
+        }
         SettingId::AgentCommand => {
             let cleaned = crate::shell_integration::clean_text(value, MAX_INPUT_CHARS);
             let next = (!cleaned.trim().is_empty()).then_some(cleaned);

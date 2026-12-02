@@ -170,6 +170,7 @@ impl AgentDrawer<'_, '_> {
                 ContextKind::Memory => self.lang().t("Memory"),
                 ContextKind::Block => self.lang().t("Block"),
                 ContextKind::File => self.lang().t("File"),
+                ContextKind::Terminal => self.lang().t("Terminal"),
             };
             let tok_str = format_tokens(item.est_tokens);
             let tok_w = s.px(56.0).min(row_r.w * 0.28);

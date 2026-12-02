@@ -112,6 +112,12 @@ pub enum InputAction {
     ConnectSsh,
     /// Open the coding-agent launcher palette to start an installed CLI in a split or tab.
     LaunchAgent,
+    /// Open the searchable Agent session history palette to view or continue past sessions.
+    AgentHistory,
+    /// Open the keyboard-driven URL/path/commit quick-select palette (`Ctrl+Shift+X`).
+    QuickHints,
+    /// Export the focused pane's scrollback to a temporary file and open it in `$PAGER`.
+    OpenScrollbackPager,
 }
 
 /// One key event with everything the encoders look at. Window-free, so the `*_raw` entry

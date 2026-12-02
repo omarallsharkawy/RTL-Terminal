@@ -83,6 +83,7 @@ impl App {
         if self.agent_panel.state.available_clis.is_empty() {
             self.spawn_cli_agents_probe();
         }
+        self.spawn_ai_models_discovery(false);
         let provider = self
             .config
             .ai_default_provider
@@ -90,39 +91,39 @@ impl App {
             .unwrap_or("cli")
             .trim()
             .to_ascii_lowercase();
-        let active_cli = self
-            .config
-            .ai_agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.config
-                    .agent_command
-                    .as_deref()
-                    .and_then(|s| s.split_whitespace().next())
-            })
-            .unwrap_or("codex")
-            .to_ascii_lowercase();
+        let active_cli = crate::ui::settings_ai::active_cli_key(
+            &self.config,
+            &self.agent_panel.state.available_clis,
+        );
 
         let mut entries = Vec::new();
-        let mut cli_names = self.agent_panel.state.available_clis.clone();
-        for known in ["codex", "claude", "opencode", "gemini", "agy"] {
-            if !cli_names.iter().any(|c| c.eq_ignore_ascii_case(known)) {
-                cli_names.push(known.to_owned());
+        let detected = &self.agent_panel.state.available_clis;
+        if detected.is_empty() {
+            for known in ["codex", "claude", "opencode", "gemini", "agy"] {
+                let is_active = provider == "cli" && active_cli.eq_ignore_ascii_case(known);
+                let label = if is_active {
+                    format!("● {known}")
+                } else {
+                    format!("  {known}")
+                };
+                entries.push(
+                    MenuEntry::item(&label, MenuAction::SelectCliAgent(known.to_owned()))
+                        .with_shortcut(Some("CLI".into())),
+                );
             }
-        }
-        for name in cli_names {
-            let is_active = provider == "cli" && active_cli.eq_ignore_ascii_case(&name);
-            let label = if is_active {
-                format!("● {name}")
-            } else {
-                format!("  {name}")
-            };
-            entries.push(
-                MenuEntry::item(&label, MenuAction::SelectCliAgent(name))
-                    .with_shortcut(Some("CLI".into())),
-            );
+        } else {
+            for name in detected {
+                let is_active = provider == "cli" && active_cli.eq_ignore_ascii_case(name);
+                let label = if is_active {
+                    format!("● {name}")
+                } else {
+                    format!("  {name}")
+                };
+                entries.push(
+                    MenuEntry::item(&label, MenuAction::SelectCliAgent(name.clone()))
+                        .with_shortcut(Some("CLI".into())),
+                );
+            }
         }
 
         entries.push(MenuEntry::Separator);
@@ -147,75 +148,96 @@ impl App {
 
         entries.push(MenuEntry::Separator);
         let current_model = self.active_ai_model_override().unwrap_or("");
-        let presets: &[(&str, &str)] = match provider.as_str() {
-            "anthropic" => &[
-                ("claude-sonnet-4-6", "claude-sonnet-4-6"),
-                ("claude-opus-4-6", "claude-opus-4-6"),
-                ("claude-haiku-4-5", "claude-haiku-4-5"),
-            ],
-            "openai" => &[
-                ("gpt-4.1-mini", "gpt-4.1-mini"),
-                ("gpt-4.1", "gpt-4.1"),
-                ("gpt-5-mini", "gpt-5-mini"),
-                ("o4-mini", "o4-mini"),
-            ],
-            "gemini" => &[
-                ("gemini-2.5-flash", "gemini-2.5-flash"),
-                ("gemini-2.5-pro", "gemini-2.5-pro"),
-            ],
-            "ollama" => &[
-                ("qwen2.5", "qwen2.5"),
-                ("llama3.2", "llama3.2"),
-                ("deepseek-r1", "deepseek-r1"),
-            ],
-            _ => match active_cli.as_str() {
-                "codex" => &[
-                    ("", "CLI default"),
-                    ("gpt-5.3-codex", "gpt-5.3-codex"),
-                    ("gpt-5.2-codex", "gpt-5.2-codex"),
-                    ("o4-mini", "o4-mini"),
-                ],
-                "claude" => &[
-                    ("", "CLI default"),
-                    ("sonnet", "sonnet"),
-                    ("opus", "opus"),
-                    ("haiku", "haiku"),
-                ],
-                "gemini" => &[
-                    ("", "CLI default"),
-                    ("gemini-2.5-flash", "gemini-2.5-flash"),
-                    ("gemini-2.5-pro", "gemini-2.5-pro"),
-                ],
-                "opencode" => &[
-                    ("", "CLI default"),
-                    ("deepseek/deepseek-chat", "deepseek-chat"),
-                    ("anthropic/claude-sonnet-4-6", "claude-sonnet-4-6"),
-                    ("openai/gpt-4.1-mini", "gpt-4.1-mini"),
-                ],
-                _ => &[
-                    ("", "CLI default"),
-                    ("gemini-2.5-pro", "gemini-2.5-pro"),
-                    ("claude-sonnet-4-6", "claude-sonnet-4-6"),
-                ],
-            },
-        };
-        for &(model_id, display) in presets {
-            let is_active = if model_id.is_empty() {
-                current_model.is_empty()
+        let discovered: Vec<twitty_ai::engine::DiscoveredModel> = self
+            .current_provider_models()
+            .map(|c| c.models.clone())
+            .unwrap_or_default();
+
+        const MAX_INLINE_MODELS: usize = 7;
+        if discovered.is_empty() {
+            if provider == "cli" || provider.is_empty() {
+                let is_active = current_model.is_empty();
+                let label = if is_active {
+                    "● CLI default"
+                } else {
+                    "  CLI default"
+                };
+                entries.push(MenuEntry::item(
+                    label,
+                    MenuAction::SelectAiModel(String::new()),
+                ));
+            }
+            if !current_model.is_empty() {
+                let label = format!("● {current_model}");
+                entries.push(MenuEntry::item(
+                    &label,
+                    MenuAction::SelectAiModel(current_model.to_owned()),
+                ));
+            }
+            let status_label = if self.is_fetching_active_models() {
+                t("Loading live models…").to_owned()
             } else {
-                current_model.eq_ignore_ascii_case(model_id)
+                t("Search / choose model…").to_owned()
             };
-            let label = if is_active {
-                format!("● {display}")
+            entries.push(MenuEntry::item(&status_label, MenuAction::OpenModelPicker));
+        } else {
+            // Keep the active model visible in the inline menu even if it sits further down.
+            let mut shown: Vec<&twitty_ai::engine::DiscoveredModel> = Vec::new();
+            if !current_model.is_empty() {
+                if let Some(m) = discovered
+                    .iter()
+                    .find(|m| m.id.eq_ignore_ascii_case(current_model))
+                {
+                    shown.push(m);
+                }
+            }
+            for m in &discovered {
+                if shown.len() >= MAX_INLINE_MODELS {
+                    break;
+                }
+                if !shown.iter().any(|existing| existing.id == m.id) {
+                    shown.push(m);
+                }
+            }
+            for m in &shown {
+                let is_active = if m.id.is_empty() {
+                    current_model.is_empty()
+                } else {
+                    current_model.eq_ignore_ascii_case(&m.id)
+                };
+                let label = if is_active {
+                    format!("● {}", m.label)
+                } else {
+                    format!("  {}", m.label)
+                };
+                entries.push(
+                    MenuEntry::item(&label, MenuAction::SelectAiModel(m.id.clone()))
+                        .with_shortcut(m.group.clone()),
+                );
+            }
+            if discovered.len() > shown.len() {
+                let total = discovered.len().to_string();
+                let more = twitty_core::language::fill(
+                    self.window.ui_language().t("Browse all {} models…"),
+                    &[&total],
+                );
+                entries.push(MenuEntry::item(&more, MenuAction::OpenModelPicker));
             } else {
-                format!("  {display}")
-            };
-            entries.push(MenuEntry::item(
-                &label,
-                MenuAction::SelectAiModel(model_id.to_owned()),
-            ));
+                entries.push(MenuEntry::item(
+                    t("Search / custom model…"),
+                    MenuAction::OpenModelPicker,
+                ));
+            }
         }
 
+        entries.push(MenuEntry::item(
+            t("Refresh models"),
+            MenuAction::RefreshAiModels,
+        ));
+        entries.push(MenuEntry::item(
+            t("Agent session history…"),
+            MenuAction::OpenAgentHistory,
+        ));
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::item(
             t("AI settings…"),
@@ -607,8 +629,21 @@ impl App {
             MenuAction::SelectAiModel(model) => {
                 self.select_ai_model(model);
             }
+            MenuAction::OpenModelPicker => {
+                self.open_palette(crate::ui::palette::PaletteMode::ModelPicker);
+            }
+            MenuAction::RefreshAiModels => {
+                self.spawn_ai_models_discovery(true);
+                self.toast(
+                    crate::ui::toast::ToastKind::Info,
+                    t("Refreshing AI models…"),
+                );
+            }
             MenuAction::OpenAiSettings => {
                 self.open_settings_ai();
+            }
+            MenuAction::OpenAgentHistory => {
+                self.open_palette(crate::ui::palette::PaletteMode::AgentHistory);
             }
             MenuAction::SetComposerIntent(mode) => {
                 self.set_composer_input_mode(&mode);

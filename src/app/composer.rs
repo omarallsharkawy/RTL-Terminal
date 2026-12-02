@@ -48,6 +48,8 @@ pub(super) struct ComposerHost {
     history_requested: bool,
     manual_open: bool,
     dismissed_for_prompt: bool,
+    /// User explicitly clicked the quick-hide chevron in Always (Warp) mode.
+    user_hidden: bool,
     focused: bool,
     workflows: WorkflowSet,
     workflows_cwd: Option<PathBuf>,
@@ -123,6 +125,10 @@ enum FsJob {
 }
 
 impl ComposerHost {
+    pub(super) fn set_default_input_mode(&mut self, mode: &str) {
+        self.input_mode = ComposerInputMode::from_str_id(mode);
+    }
+
     fn send_fs(&mut self, proxy: &winit::event_loop::EventLoopProxy<AppEvent>, job: FsJob) -> bool {
         if let Some(tx) = &self.fs_worker {
             if tx.send(job).is_ok() {
@@ -254,8 +260,17 @@ impl App {
             return false;
         };
         let alt_screen = pane.mode().contains(TermMode::ALT_SCREEN);
-        let running =
-            pane.meta.running || pane.pty.as_ref().is_some_and(Pty::has_foreground_program);
+        if mode == ComposerMode::Always && self.composer.user_hidden && !self.composer.manual_open {
+            return false;
+        }
+        // Inside SSH sessions (`pane.remote` or foreground `ssh`/`mosh`), treat the pane as
+        // composer-eligible whenever not in an alternate-screen TUI (`vim`, `htop`, etc.).
+        let is_ssh = self.pane_ssh_label(id).is_some();
+        let running = if is_ssh {
+            false
+        } else {
+            pane.meta.running || pane.pty.as_ref().is_some_and(Pty::has_foreground_program)
+        };
         should_show_composer(
             mode,
             self.composer.manual_open,
@@ -300,6 +315,7 @@ impl App {
         self.reset_pointer_gesture();
         self.composer.manual_open = true;
         self.composer.dismissed_for_prompt = false;
+        self.composer.user_hidden = false;
         self.composer.focused = true;
         self.composer.state.ai_enabled = self.config.ai;
         self.prepare_composer_sources();
@@ -362,6 +378,7 @@ impl App {
         self.composer.manual_open = false;
         if mode == ComposerMode::Always {
             self.composer.dismissed_for_prompt = true;
+            self.composer.user_hidden = true;
         }
         self.composer.focused = false;
         self.composer.state.popup = None;
@@ -1006,7 +1023,8 @@ impl App {
             ComposerHit::PopupItem(_)
             | ComposerHit::ModeButton
             | ComposerHit::ModelButton
-            | ComposerHit::GenerateButton => Some(CursorIcon::Pointer),
+            | ComposerHit::GenerateButton
+            | ComposerHit::HideButton => Some(CursorIcon::Pointer),
             ComposerHit::Input => Some(CursorIcon::Text),
             ComposerHit::Card | ComposerHit::Popup => Some(CursorIcon::Default),
         }
@@ -1064,6 +1082,12 @@ impl App {
                     self.window.request_redraw();
                 }
                 false
+            }
+            ComposerHit::HideButton => {
+                if button == MouseButton::Left {
+                    self.close_composer();
+                }
+                true
             }
             ComposerHit::ModeButton => {
                 self.composer.focused = true;
@@ -1202,13 +1226,15 @@ impl App {
             popup,
             language,
             ai: self.composer_ai_view(),
-            context: cwd.as_deref().map(|dir| {
-                let home = std::env::var_os("HOME").map(PathBuf::from);
-                let path = crate::projects::abbreviate_home(dir, home.as_deref());
-                match self.window.branch_for(dir) {
-                    Some(branch) => format!("{path} · {branch}"),
-                    None => path,
-                }
+            context: self.pane_ssh_label(id).or_else(|| {
+                cwd.as_deref().map(|dir| {
+                    let home = std::env::var_os("HOME").map(PathBuf::from);
+                    let path = crate::projects::abbreviate_home(dir, home.as_deref());
+                    match self.window.branch_for(dir) {
+                        Some(branch) => format!("{path} · {branch}"),
+                        None => path,
+                    }
+                })
             }),
         })
     }

@@ -205,16 +205,28 @@ impl Chrome<'_, '_> {
         }
         if let Some(rect) = top.agent {
             let hot = self.hover(view.hover, ChromeAction::Agent);
-            if let Some(cli) = view.active_cli.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(raw_cli) = view.active_cli.map(str::trim).filter(|s| !s.is_empty()) {
+                // Optional leading sentinel indicates background agent activity while hidden:
+                // '\x01' = running in background, '\x02' = waiting for user approval.
+                let (bg_status, cli) = if let Some(rest) = raw_cli.strip_prefix('\x02') {
+                    (Some(s.warn), rest)
+                } else if let Some(rest) = raw_cli.strip_prefix('\x01') {
+                    (Some(s.accent), rest)
+                } else {
+                    (None, raw_cli)
+                };
                 let tint = if view.agent_open {
                     0.24 + 0.08 * hot
+                } else if bg_status.is_some() {
+                    0.18 + 0.10 * hot
                 } else {
                     0.09 + 0.11 * hot
                 };
-                let fill = s.bg2.mix(s.accent, tint);
-                let mut border_color = s.accent;
-                border_color.a *= if view.agent_open {
-                    0.50
+                let pill_accent = bg_status.unwrap_or(s.accent);
+                let fill = s.bg2.mix(pill_accent, tint);
+                let mut border_color = pill_accent;
+                border_color.a *= if view.agent_open || bg_status.is_some() {
+                    0.55
                 } else {
                     0.20 + 0.25 * hot
                 };
@@ -229,8 +241,8 @@ impl Chrome<'_, '_> {
                     shadow: None,
                 });
                 let icon = self.leading_icon(rect);
-                let icon_ink = if view.agent_open || hot > 0.0 {
-                    s.accent
+                let icon_ink = if view.agent_open || bg_status.is_some() || hot > 0.0 {
+                    pill_accent
                 } else {
                     s.accent.mix(s.text, 0.25)
                 };
@@ -239,7 +251,29 @@ impl Chrome<'_, '_> {
                     self.ctx.color(icon_ink),
                     self.shapes,
                 );
-                let content = view.language.mirror(self.after_icon(rect, icon), rect);
+                let mut content = self.after_icon(rect, icon);
+                if let Some(dot_color) = bg_status {
+                    let dot = s.px(6.0);
+                    let pad_r = s.px(6.0);
+                    if content.w > dot + pad_r + s.px(12.0) {
+                        let dot_rect = Rect::new(
+                            rect.right() - pad_r - dot,
+                            rect.y + (rect.h - dot) * 0.5,
+                            dot,
+                            dot,
+                        );
+                        let dot_rect = view.language.mirror(dot_rect, rect);
+                        self.shapes.push(Shape::RoundedRect {
+                            rect: dot_rect,
+                            radii: [dot * 0.5; 4],
+                            fill: self.ctx.color(dot_color),
+                            border: None,
+                            shadow: None,
+                        });
+                        content.w = (content.w - dot - pad_r).max(0.0);
+                    }
+                }
+                let content = view.language.mirror(content, rect);
                 self.label(
                     content,
                     cli,

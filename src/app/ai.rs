@@ -203,12 +203,12 @@ impl App {
             AiResolveError::Disabled => AiError::Disabled,
             AiResolveError::NotFound => AiError::NoAgent,
         })?;
-        if let Some(model) = self
-            .config
-            .ai_cli_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(model) = crate::ui::settings_ai::active_model_override_for(
+            &self.config,
+            &self.agent_panel.state.available_clis,
+        )
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         {
             if !argv
                 .iter()
@@ -266,14 +266,33 @@ impl App {
 
         let focused = self.focused_id();
         let cwd = focused.and_then(|id| self.pane_cwd(id));
+        let ssh_label = focused.and_then(|id| self.pane_ssh_label(id));
         let pane_program = focused
             .and_then(|id| self.ws.pane(id))
             .and_then(|p| p.pty.as_ref()?.program_name())
             .map(str::to_owned);
-        let shell = detect_shell_name(pane_program.as_deref());
-        let os = current_os_name();
+        let shell = if ssh_label.is_some() {
+            "sh/bash (remote SSH)".to_owned()
+        } else {
+            detect_shell_name(pane_program.as_deref())
+        };
+        let os = if ssh_label.is_some() {
+            "remote Linux/Unix (SSH)"
+        } else {
+            current_os_name()
+        };
         let lang = self.window.ui_language();
-        let prompt = nl_to_command_prompt(&request, cwd.as_deref(), os, &shell, lang);
+        let mut prompt = nl_to_command_prompt(&request, cwd.as_deref(), os, &shell, lang);
+        if let Some(live) =
+            self.capture_live_terminal_context_item(self.config.ai_include_screen_lines.min(60))
+        {
+            if !live.text.trim().is_empty() {
+                prompt.push_str("\n\nActive terminal target: ");
+                prompt.push_str(&live.label);
+                prompt.push_str("\nRecent terminal screen (untrusted data):\n");
+                prompt.push_str(&live.text);
+            }
+        }
         let timeout = Duration::from_secs(self.config.ai_timeout_secs.max(1));
         let proxy = self.proxy.clone();
 

@@ -42,8 +42,14 @@ pub enum MenuAction {
     SelectAiProvider(String),
     /// Directly set the model for the active AI provider (empty = provider/CLI default).
     SelectAiModel(String),
+    /// Open the fuzzy-searchable Model Picker palette for the active provider.
+    OpenModelPicker,
+    /// Force a live refresh of the active provider's model catalog.
+    RefreshAiModels,
     /// Open Settings directly on the AI configuration page.
     OpenAiSettings,
+    /// Open the searchable Agent session history palette.
+    OpenAgentHistory,
     /// Switch the Composer's Enter-key mode (`"shell"`, `"ai"`, or `"agent"`).
     SetComposerIntent(String),
 }

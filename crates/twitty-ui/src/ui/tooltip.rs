@@ -10,11 +10,22 @@ use crate::ui::chrome::{t, ChromeAction};
 /// How long the pointer rests on a button before its tooltip shows.
 pub const DELAY: Duration = Duration::from_millis(450);
 
+/// Header controls inside the docked Agent panel that expose tooltips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentHeaderTip {
+    HidePanel,
+    NewSession,
+    FlipSide,
+    SwitchModel,
+    Stop,
+}
+
 /// What the pointer rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TipTarget {
     Chrome(ChromeAction),
     Block(BlockButton),
+    AgentHeader(AgentHeaderTip),
 }
 
 impl TipTarget {
@@ -29,7 +40,7 @@ impl TipTarget {
                 ),
                 ChromeAction::Diff => (t("Review changes"), Some("review.toggle")),
                 ChromeAction::Agent => (
-                    t("Agent panel (right-click to switch CLI)"),
+                    t("Show or hide Agent panel (keeps session running; right-click: models)"),
                     Some("agent.panel"),
                 ),
                 ChromeAction::Composer => (t("Command composer"), Some("composer.open")),
@@ -51,6 +62,15 @@ impl TipTarget {
                 BlockButton::CopyOutput => (t("Copy output"), Some("block.copy-output")),
                 BlockButton::AskAgent => (t("Ask an agent about this"), Some("agent.ask")),
                 BlockButton::Rerun => (t("Run again"), None),
+            },
+            TipTarget::AgentHeader(btn) => match btn {
+                AgentHeaderTip::HidePanel => {
+                    (t("Hide panel (keeps session running)"), Some("agent.panel"))
+                }
+                AgentHeaderTip::NewSession => (t("Start new chat"), None),
+                AgentHeaderTip::FlipSide => (t("Move panel left / right"), None),
+                AgentHeaderTip::SwitchModel => (t("Switch AI provider or model"), None),
+                AgentHeaderTip::Stop => (t("Stop current run"), None),
             },
         })
     }

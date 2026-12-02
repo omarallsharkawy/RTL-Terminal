@@ -36,6 +36,19 @@ impl CellMetrics {
         font_size: f32,
         scale: f32,
     ) -> Self {
+        Self::measure_with_spacing(font_system, family, font_size, scale, 1.0, PADDING_LEFT)
+    }
+
+    /// Like [`CellMetrics::measure`], with configurable line-height multiplier (`0.85..=1.40`)
+    /// and logical horizontal padding (`0..=32 px`, vertical padding = `0.75 * padding`).
+    pub fn measure_with_spacing(
+        font_system: &mut FontSystem,
+        family: Option<&'static str>,
+        font_size: f32,
+        scale: f32,
+        line_height_scale: f32,
+        window_padding: f32,
+    ) -> Self {
         let font_size = if font_size.is_finite() {
             font_size.clamp(8.0, 48.0)
         } else {
@@ -46,8 +59,23 @@ impl CellMetrics {
         } else {
             1.0
         };
+        let lh_scale = if line_height_scale.is_finite() {
+            line_height_scale.clamp(0.85, 1.40)
+        } else {
+            1.0
+        };
+        let pad_x = if window_padding.is_finite() {
+            window_padding.clamp(0.0, 32.0)
+        } else {
+            PADDING_LEFT
+        };
+        let pad_y = if (pad_x - PADDING_LEFT).abs() < 0.05 {
+            PADDING_TOP
+        } else {
+            pad_x * 0.75
+        };
         let font_px = font_size * scale;
-        let line_height = (font_px * LINE_HEIGHT_FACTOR).round().max(1.0);
+        let line_height = (font_px * LINE_HEIGHT_FACTOR * lh_scale).round().max(1.0);
         let char_width = measure_char_width(font_system, family, font_px, line_height);
         let char_width = if char_width.is_finite() {
             char_width.max(1.0)
@@ -59,8 +87,8 @@ impl CellMetrics {
             scale,
             char_width,
             line_height,
-            padding_left: (PADDING_LEFT * scale).round(),
-            padding_top: (PADDING_TOP * scale).round(),
+            padding_left: (pad_x * scale).round(),
+            padding_top: (pad_y * scale).round(),
         }
     }
 

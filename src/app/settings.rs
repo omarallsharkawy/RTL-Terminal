@@ -477,6 +477,8 @@ impl App {
                     | SettingId::ColorAnsi
                     | SettingId::FontFamily
                     | SettingId::FontSize
+                    | SettingId::WindowPadding
+                    | SettingId::LineHeightScale
                     | SettingId::UiFontFamily
                     | SettingId::UiAccent
                     | SettingId::BackgroundOpacity
@@ -489,6 +491,21 @@ impl App {
                     | SettingId::FontLigatures
                     | SettingId::RtlAlign
                     | SettingId::ReduceMotion => {}
+                    SettingId::AgentPanelSide => {
+                        let lang = self.window.ui_language();
+                        let side = crate::ui::agent_panel::AgentPanelSide::from_config(
+                            &self.config.agent_panel_side,
+                        );
+                        self.agent_panel.state.side = side;
+                        if self.agent_panel.state.is_open() {
+                            self.window.set_agent_panel_open(
+                                true,
+                                self.agent_panel.state.custom_width,
+                                side.is_left(lang),
+                            );
+                            needs_layout = true;
+                        }
+                    }
                     SettingId::UiLanguage => {
                         let lang = self
                             .settings
@@ -512,9 +529,19 @@ impl App {
                             self.close_composer();
                         }
                     }
+                    SettingId::ComposerInputMode => {
+                        let mode = self.config.composer_default_input_mode.clone();
+                        self.set_composer_input_mode(&mode);
+                    }
                     SettingId::ProjectRoots => self.start_project_scan(),
                     SettingId::BuiltInAi => {
                         self.composer.state.ai_enabled = self.config.ai;
+                    }
+                    SettingId::AiCommandApproval | SettingId::AiSudoPolicy => {
+                        self.restart_agent_engine_when_idle();
+                    }
+                    SettingId::AiScreenLines => {
+                        self.refresh_agent_context();
                     }
                     SettingId::ControlSocket => {
                         if self.config.control_socket {
@@ -526,6 +553,7 @@ impl App {
                     SettingId::DesktopNotifications
                     | SettingId::AiTimeout
                     | SettingId::RestoreSession
+                    | SettingId::ShellProgram
                     | SettingId::ShellIntegration
                     | SettingId::RecordHistory
                     | SettingId::ClaudeHooks

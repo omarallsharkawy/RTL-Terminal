@@ -59,6 +59,10 @@ enum Pending {
         call: ToolCall,
         edited: bool,
     },
+    TerminalRead {
+        card: Step,
+        call: ToolCall,
+    },
     Limit {
         card: Step,
         kind: Limit,
@@ -87,6 +91,7 @@ pub(super) struct Session {
     root: PathBuf,
     project_root: Option<PathBuf>,
     cwd: PathBuf,
+    is_remote: bool,
     provider: ProviderInfo,
     context: Vec<ContextItem>,
     system: String,
@@ -116,11 +121,24 @@ impl Session {
         config: &EngineConfig,
         events: &Events,
     ) -> Result<Self, &'static str> {
-        let cwd = cwd
-            .canonicalize()
-            .ok()
-            .filter(|cwd| cwd.is_dir())
-            .ok_or(folder_error())?;
+        let remote_label = context
+            .items
+            .iter()
+            .find(|item| {
+                item.included
+                    && item.kind == ContextKind::Terminal
+                    && item.label.starts_with("SSH:")
+            })
+            .map(|item| item.label.clone());
+        let is_remote = remote_label.is_some();
+        let cwd = match cwd.canonicalize().ok().filter(|p| p.is_dir()) {
+            Some(c) => c,
+            None if is_remote => std::env::current_dir()
+                .ok()
+                .and_then(|p| p.canonicalize().ok())
+                .unwrap_or_else(std::env::temp_dir),
+            None => return Err(folder_error()),
+        };
         let project_root = context
             .project_root
             .as_ref()
@@ -134,12 +152,13 @@ impl Session {
         let root = project_root.clone().unwrap_or_else(|| cwd.clone());
         let journal = Journal::open(&config.journal_dir, id).map_err(|_| journal_error())?;
         let provider = config.provider_info();
-        let (system, tainted, context) = assemble(context, &root, &cwd);
+        let (system, tainted, context) = assemble(context, &root, &cwd, remote_label.as_deref());
         let mut session = Self {
             id,
             root,
             project_root,
             cwd,
+            is_remote,
             provider,
             context,
             system,
@@ -553,7 +572,11 @@ impl Session {
                 cancel.cancel();
                 card
             }
-            Some(Pending::Command { card, call, .. } | Pending::Approval { card, call, .. }) => {
+            Some(
+                Pending::Command { card, call, .. }
+                | Pending::Approval { card, call, .. }
+                | Pending::TerminalRead { card, call },
+            ) => {
                 self.calls.push_front(call);
                 Some(card)
             }
@@ -654,17 +677,33 @@ fn outgoing_bytes(request: &ProviderRequest) -> usize {
         .map_or(usize::MAX, |body| body.to_string().len())
 }
 
-fn assemble(context: ContextBundle, root: &Path, cwd: &Path) -> (String, bool, Vec<ContextItem>) {
+fn assemble(
+    context: ContextBundle,
+    root: &Path,
+    cwd: &Path,
+    remote_label: Option<&str>,
+) -> (String, bool, Vec<ContextItem>) {
     use std::fmt::Write;
 
     let mut system = SYSTEM.to_owned();
-    // These come from the app, but paths themselves are data and may contain arbitrary text.
-    let _ = write!(
-        system,
-        "\n\n{}\n\n{}",
-        fenced("Project root", &root.to_string_lossy()),
-        fenced("Working directory", &cwd.to_string_lossy())
-    );
+    if let Some(remote) = remote_label {
+        let _ = write!(
+            system,
+            "\n\nYou are currently attached to a live remote terminal session ({remote}). \
+             Use `read_terminal` to inspect what is currently on the remote screen and `run_command` \
+             to run commands directly inside that remote SSH terminal. Local file tools \
+             (`read_file`, `list_dir`, `search`, `apply_patch`) operate on the user's local machine, \
+             not the remote host."
+        );
+    } else {
+        // These come from the app, but paths themselves are data and may contain arbitrary text.
+        let _ = write!(
+            system,
+            "\n\n{}\n\n{}",
+            fenced("Project root", &root.to_string_lossy()),
+            fenced("Working directory", &cwd.to_string_lossy())
+        );
+    }
     let mut items = Vec::new();
     let mut tainted = false;
     for mut item in context
@@ -687,6 +726,7 @@ fn assemble(context: ContextBundle, root: &Path, cwd: &Path) -> (String, bool, V
                 ContextKind::Memory => "Project memory",
                 ContextKind::Block => "Terminal block",
                 ContextKind::File => "File context",
+                ContextKind::Terminal => "Live terminal screen",
                 ContextKind::Rule => unreachable!("approved rule handled above"),
             };
             format!(

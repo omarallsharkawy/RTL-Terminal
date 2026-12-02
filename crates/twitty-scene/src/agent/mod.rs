@@ -321,7 +321,7 @@ impl AgentDrawer<'_, '_> {
             );
         }
 
-        // Close button.
+        // Hide/collapse button (non-destructive: keeps the agent session alive in background).
         let close_hover = self.view.hover == AgentPanelHit::Close;
         if close_hover {
             self.rect_fill(l.close_button, RADIUS_6, s.bg3, None);
@@ -333,7 +333,16 @@ impl AgentDrawer<'_, '_> {
             cside,
             cside,
         );
-        Icon::Close.draw(
+        let hide_icon = if self.view.show_panel_controls {
+            if self.view.dock_left {
+                Icon::PanelCollapseLeft
+            } else {
+                Icon::PanelCollapseRight
+            }
+        } else {
+            Icon::Close
+        };
+        hide_icon.draw(
             crect,
             self.ctx
                 .color(if close_hover { s.text } else { s.text_dim }),

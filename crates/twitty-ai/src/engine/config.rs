@@ -59,6 +59,30 @@ impl ModelRates {
     }
 }
 
+/// How the agent handles shell commands that pass hard-deny checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandApprovalMode {
+    /// Ask before every command (except project allow-listed prefixes).
+    #[default]
+    Ask,
+    /// Auto-run simple read-only inspection commands (`ls`, `df`, `systemctl status`, …).
+    ReadOnlyAuto,
+    /// Auto-run any command not blocked by catastrophic hard-deny rules (explicit user opt-in).
+    AlwaysAllow,
+}
+
+/// How the agent handles privileged commands (`sudo`, `doas`, `pkexec`, `su`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SudoPolicy {
+    /// Hard-deny all privileged commands (default).
+    #[default]
+    Deny,
+    /// Always prompt the user for explicit approval before running `sudo`.
+    Ask,
+    /// Permit `sudo` under the active `CommandApprovalMode` (auto-runs under `AlwaysAllow`).
+    Allow,
+}
+
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
     pub provider: ProviderKind,
@@ -78,6 +102,10 @@ pub struct EngineConfig {
     pub custom_pricing: HashMap<String, ModelRates>,
     /// Canonical project roots mapped to exact argv prefixes. Empty by default.
     pub allow_lists: HashMap<PathBuf, Vec<Vec<String>>>,
+    /// Command approval strategy configured in Settings → AI.
+    pub command_approval: CommandApprovalMode,
+    /// Privileged command (`sudo`) strategy configured in Settings → AI.
+    pub sudo_policy: SudoPolicy,
     pub journal_dir: PathBuf,
 }
 
@@ -97,6 +125,8 @@ impl Default for EngineConfig {
             cost_cap_micros_usd: None,
             custom_pricing: HashMap::new(),
             allow_lists: HashMap::new(),
+            command_approval: CommandApprovalMode::Ask,
+            sudo_policy: SudoPolicy::Deny,
             journal_dir: super::journal::default_dir(),
         }
     }

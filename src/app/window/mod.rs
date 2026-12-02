@@ -1,35 +1,40 @@
-//! The window and its renderer. Every call into the renderer lives in this file.
+//! The window and its renderer. Every call into the renderer lives under `src/app/window/`.
+//!
+//! Submodules:
+//! - [`frame`]: active-tab frame snapshots, sidebar cards, pane headers, and `Window::render`.
+//! - [`chrome`]: appearance syncing (`set_appearance`), focus/zoom/opacity/panel toggles, and tests.
 
-use crate::vt::{AnsiColor, Rgb, Side};
+mod chrome;
+mod frame;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+
+use crate::vt::{AnsiColor, Rgb, Side};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, UserAttentionType, WindowAttributes};
 
-use super::{git_diff, App};
+use super::git_diff;
 use crate::blocks::cards::BlockHover;
 use crate::config::TwittyConfig;
 use crate::layout::{PaneId, Rect, SidebarPosition};
 use crate::render::scene::palette::{PaletteIcons, PaletteView};
-use crate::render::scene::window_chrome::{ChromeView, PaneHeaderView};
-use crate::render::{PaneFrame, Renderer, TabLabel};
+use crate::render::Renderer;
 use crate::session::workspace::{GridGeometry, Workspace};
 use crate::sidebar::cards::{Drag, ScrollState, View as SidebarView};
-use crate::sidebar::{
-    git::BranchCache, localized_entry_title, pick_tab_agent_status, Entry, Notice, Placement,
-};
+use crate::sidebar::{git::BranchCache, Entry, Notice, Placement};
 use crate::ui::chrome::{
     ChromeAction, PaneFlash, PaneHeaderLayout, TopBarLayout, UiLanguage, WindowLayout,
 };
 use crate::ui::git_diff::DiffStat;
 use crate::ui::hit::{hit_test, Hit, HitGeometry};
 use crate::ui::motion::ChromeAnimations;
-use crate::ui::notifications::NotificationHistory;
-use crate::ui::settings::{clamp_font_size, step_opacity};
+
+pub(super) use frame::sidebar_title;
 
 pub(super) const WINDOW_TITLE: &str = "Twitty · RTL Terminal";
 #[cfg(any(
@@ -73,7 +78,6 @@ struct LayoutKey {
     language: UiLanguage,
 }
 
-/// The window, once it is open: its renderer, the pending-redraw flag and the cursor icon.
 /// How the window looks, as the config sets it. Built with `from_config` and applied whole
 /// with `Window::set_appearance`; a new look setting is one field here.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +85,8 @@ pub(super) struct Appearance {
     pub palette: crate::color::Palette,
     pub font_family: Option<String>,
     pub font_size: f32,
+    pub window_padding: f32,
+    pub line_height_scale: f32,
     pub ui_font_family: Option<String>,
     pub ui_accent: Option<crate::color::Rgba>,
     pub opacity: f32,
@@ -101,6 +107,8 @@ impl Appearance {
             palette: config.palette(),
             font_family: config.font_family.clone(),
             font_size: config.font_size,
+            window_padding: config.window_padding,
+            line_height_scale: config.line_height_scale,
             ui_font_family: config.ui_font_family.clone(),
             ui_accent: config.ui_accent_color(),
             opacity: config.background_opacity,
@@ -117,6 +125,7 @@ impl Appearance {
     }
 }
 
+/// The window, once it is open: its renderer, the pending-redraw flag and the cursor icon.
 pub(super) struct Window {
     renderer: Option<Renderer>,
     /// What `set_appearance` last applied (None until the renderer exists).
@@ -552,7 +561,7 @@ impl Window {
         ws.tabs()
             .iter()
             .filter_map(|tab| {
-                if sidebar_remote(ws, tab).is_some() {
+                if frame::sidebar_remote(ws, tab).is_some() {
                     return None;
                 }
                 ws.pane(tab.focused)?.meta.cwd.clone()
@@ -791,71 +800,6 @@ impl Window {
         }
     }
 
-    /// Apply how the window looks. Only what differs from what is shown reaches the renderer.
-    /// Returns true when the panes must be laid out again (cell size or chrome changed).
-    pub(super) fn set_appearance(&mut self, next: Appearance) -> bool {
-        let Some(r) = self.renderer.as_mut() else {
-            return false;
-        };
-        let old = self.appearance.take();
-        macro_rules! changed {
-            ($field:ident) => {
-                old.as_ref().is_none_or(|o| o.$field != next.$field)
-            };
-        }
-        let mut layout = false;
-        if changed!(palette) {
-            r.set_palette(next.palette.clone());
-        }
-        if changed!(font_family) {
-            r.set_font_family(next.font_family.as_deref());
-            layout = true;
-        }
-        if changed!(font_size) {
-            r.set_font_size(next.font_size);
-            layout = true;
-        }
-        if changed!(ui_font_family) {
-            r.set_ui_font_family(next.ui_font_family.as_deref());
-        }
-        if changed!(ui_accent) {
-            r.set_ui_accent(next.ui_accent);
-        }
-        if changed!(opacity) {
-            r.set_opacity(next.opacity);
-        }
-        if changed!(cursor_style) {
-            r.set_cursor_style(next.cursor_style.clone());
-        }
-        if changed!(block_cards) {
-            r.set_block_cards(next.block_cards);
-        }
-        if changed!(font_ligatures) {
-            r.set_font_ligatures(next.font_ligatures);
-        }
-        if changed!(rtl_align) {
-            r.set_rtl_align_mode(next.rtl_align);
-        }
-        if changed!(reduce_motion) {
-            r.set_reduce_motion(next.reduce_motion);
-            self.motion = ChromeAnimations::new(next.reduce_motion);
-        }
-        // The sidebar can also be toggled from the chrome, so compare with what is shown.
-        if old.is_none() || self.sidebar.position != next.sidebar {
-            self.sidebar = Placement::new(next.sidebar);
-            layout = true;
-        }
-        let width = crate::layout::clamp_sidebar_width(next.sidebar_width);
-        layout |= self.sidebar_width != width
-            || self.top_bar != next.top_bar
-            || self.pane_headers != next.pane_headers;
-        self.sidebar_width = width;
-        self.top_bar = next.top_bar;
-        self.pane_headers = next.pane_headers;
-        self.appearance = Some(next);
-        layout
-    }
-
     pub(super) fn palette_rows(&self, max: usize) -> usize {
         self.renderer.as_ref().map_or(max, |r| r.palette_rows(max))
     }
@@ -1024,635 +968,5 @@ impl Window {
         self.renderer
             .as_ref()
             .is_some_and(|r| r.cursor_blink() != visible)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render(
-        &mut self,
-        ws: &Workspace,
-        panes: &[PaneFrame],
-        dividers: &[Rect],
-        blink: bool,
-        broadcast: bool,
-        history: &NotificationHistory,
-        pointer: (f64, f64),
-        frame_start: Option<Instant>,
-    ) {
-        let Some(metrics) = self.metrics() else {
-            return;
-        };
-        let Some(layout) = self.layout(ws.tabs().len()) else {
-            return;
-        };
-        let now = Instant::now();
-        let ids: Vec<_> = ws.tabs().iter().map(|tab| tab.id).collect();
-        self.pane_flash.tick(now);
-        self.motion
-            .begin_frame(now, ws.active_tab().map(|tab| tab.id), self.chrome_hover);
-        self.sidebar_view = layout.sidebar.and_then(|area| {
-            let mut entries = sidebar_entries(ws, &self.ports, history, self.language);
-            for entry in &mut entries {
-                entry.branch = entry.cwd.as_deref().and_then(|p| self.branches.cached(p));
-            }
-            let scale_bits = metrics.scale.to_bits();
-            let cache_hit = self
-                .sidebar_cards_cache
-                .as_ref()
-                .is_some_and(|(bits, cached, _)| *bits == scale_bits && *cached == entries);
-            if !cache_hit {
-                let directories = entries.iter().filter_map(|e| e.cwd.clone()).collect();
-                self.branches.retain(&directories);
-                let cards = self.renderer.as_mut()?.sidebar_cards(entries.clone(), area);
-                self.sidebar_cards_cache = Some((scale_bits, entries, cards));
-            }
-            let (_, _, cards) = self.sidebar_cards_cache.as_ref()?;
-            let mut view = self.sidebar_scroll.view(
-                cards,
-                ws.active(),
-                area,
-                metrics.scale,
-                self.sidebar.position,
-                self.language,
-            );
-            self.motion
-                .reorder(&mut view, cards, &ids, ws.active(), now);
-            view.update_hover(pointer);
-            view.drop_target = self
-                .sidebar_drag
-                .and_then(|drag| drag.target(&view, ws.active(), pointer));
-            Some(view)
-        });
-        if self.sidebar_view.is_none() {
-            self.branches.clear();
-            self.sidebar_cards_cache = None;
-        }
-        let hover_tab = match layout.tab_hit(pointer.0, pointer.1) {
-            Some(Hit::Tab(i) | Hit::Chrome(ChromeAction::CloseTab(i))) => Some(i),
-            _ => None,
-        };
-        self.motion.apply(
-            self.sidebar_view.as_mut(),
-            hover_tab,
-            &ids,
-            now,
-            self.occluded,
-        );
-        let zoomed_id = ws.zoomed_pane();
-        let pane_headers = ws
-            .active_layout(self)
-            .into_iter()
-            .filter_map(|(id, rect)| {
-                let pane = ws.pane(id)?;
-                let layout = self.pane_layout(rect);
-                let focused = ws.focused_id() == Some(id);
-                let attention = pane.meta.needs_attention() && !(focused && self.is_focused());
-                let zoomed = zoomed_id == Some(id);
-                let mut flash = self.pane_flash.intensity(id, now);
-                if broadcast {
-                    flash = flash.max(0.45);
-                }
-                if layout.header.h == 0.0 && !attention && flash <= 0.0 {
-                    return None;
-                }
-                let (mut title, agent) = pane_header_title(pane);
-                if broadcast {
-                    title = crate::input::broadcast::format_broadcast_header_title(
-                        &title,
-                        self.language,
-                    );
-                }
-                Some(PaneHeaderView {
-                    id,
-                    layout,
-                    title,
-                    agent,
-                    focused,
-                    attention,
-                    needs_input: pane.meta.waiting_for_input(),
-                    zoomed,
-                    flash,
-                })
-            })
-            .collect::<Vec<_>>();
-        let diff = self.diff(ws);
-        let tabs: Vec<_> = (0..layout.tabs.len())
-            .map(|i| TabLabel {
-                title: ws.tab_title_for_ui(i, self.language),
-                active: i == ws.active(),
-            })
-            .collect();
-        let chrome = ChromeView {
-            layout: &layout,
-            top: TopBarLayout::new_with_agent(
-                layout.top_bar,
-                metrics.scale,
-                diff,
-                self.active_cli.as_deref(),
-            )
-            .with_language(self.language),
-            diff,
-            unread: history.unseen(),
-            sidebar_visible: self.sidebar_view.is_some(),
-            agent_open: self.agent_panel_open,
-            composer_open: self.composer_open,
-            active_cli: self.active_cli.as_deref(),
-            hover: self.chrome_hover,
-            hover_tab,
-            language: self.language,
-            panes: &pane_headers,
-            tabs: &tabs,
-        };
-        if let Some(ref mut r) = self.renderer {
-            r.set_cursor_blink(blink);
-            let motion = self.motion.sample(&ids, broadcast, now);
-            let rendered = r.render(
-                &chrome,
-                &motion,
-                panes,
-                dividers,
-                self.sidebar_view.as_ref(),
-                self.perf.as_mut().zip(frame_start),
-            );
-            self.motion_frame = if self.occluded || self.motion.reduced() {
-                None
-            } else {
-                [
-                    r.next_motion_frame(now),
-                    self.motion.next_frame(now),
-                    self.pane_flash.tick(now),
-                ]
-                .into_iter()
-                .flatten()
-                .min()
-            };
-            if let Err(e) = rendered {
-                tracing::error!("render error: {e:?}");
-            }
-        }
-    }
-}
-
-fn pane_header_title(pane: &crate::session::pane::Pane) -> (String, bool) {
-    let program = pane.pty.as_ref().and_then(|pty| pty.program_name());
-    let command = pane
-        .meta
-        .last_command
-        .as_deref()
-        .filter(|_| pane.meta.running);
-    let agent_name = [
-        program,
-        command.and_then(|command| command.split_whitespace().next()),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|command| {
-        let name = std::path::Path::new(command).file_stem()?.to_str()?;
-        crate::agent::KNOWN_AGENTS
-            .iter()
-            .copied()
-            .find(|agent| name.eq_ignore_ascii_case(agent))
-    });
-    let title = agent_name
-        .or(command)
-        .or(pane.title.as_deref())
-        .or(program)
-        .map(|title| crate::shell_integration::clean_text(title, 256))
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| crate::ui::chrome::t("Terminal").to_owned());
-    (
-        title,
-        agent_name.is_some() || pane.meta.agent_status.is_some(),
-    )
-}
-
-fn sidebar_entries(
-    ws: &Workspace,
-    ports: &HashMap<PaneId, Vec<u16>>,
-    history: &NotificationHistory,
-    language: UiLanguage,
-) -> Vec<Entry> {
-    let history = history.newest_first();
-    ws.tabs()
-        .iter()
-        .enumerate()
-        .map(|(index, tab)| {
-            let focused = ws.pane(tab.focused);
-            let panes = tab.root.leaves();
-            let mut tab_ports: Vec<u16> = panes
-                .iter()
-                .filter_map(|id| ports.get(id))
-                .flatten()
-                .copied()
-                .collect();
-            tab_ports.sort_unstable();
-            tab_ports.dedup();
-            let pending = panes
-                .iter()
-                .filter_map(|&id| Some((id, ws.pane(id)?.meta.attention.as_ref()?)));
-            let focused_status = focused.and_then(|p| p.meta.agent_status.as_ref());
-            let other_statuses = panes
-                .iter()
-                .copied()
-                .filter(|&id| id != tab.focused)
-                .filter_map(|id| ws.pane(id)?.meta.agent_status.as_ref());
-            let agent_status = pick_tab_agent_status(focused_status, other_statuses);
-            let remote = sidebar_remote(ws, tab);
-            let mut entry = Entry::new(
-                &localized_sidebar_title(ws, index, language),
-                focused
-                    .filter(|_| remote.is_none())
-                    .and_then(|p| p.meta.cwd.as_deref()),
-                focused.is_some_and(|p| p.meta.running),
-                focused.and_then(|p| p.meta.last_exit),
-                [],
-            )
-            .with_ports(tab_ports)
-            .with_agent_status(agent_status)
-            .with_color(tab.color)
-            .with_notification_history(&panes, &history, pending);
-            entry.remote_state = remote.map(|remote| remote.state);
-            entry.last_command = focused
-                .and_then(|p| p.meta.last_command.as_deref())
-                .filter(|command| !command.trim().is_empty())
-                .map(str::to_owned);
-            entry
-        })
-        .collect()
-}
-
-pub(super) fn sidebar_title(ws: &Workspace, index: usize, language: UiLanguage) -> String {
-    localized_sidebar_title(ws, index, language)
-}
-
-fn localized_sidebar_title(ws: &Workspace, index: usize, language: UiLanguage) -> String {
-    let tab = ws.tabs().get(index);
-    if let Some(custom) = tab
-        .and_then(|t| t.title.as_deref())
-        .map(|s| crate::shell_integration::clean_text(s, 256))
-        .filter(|s| !s.is_empty())
-    {
-        return custom;
-    }
-    if let Some(remote) = tab.and_then(|tab| sidebar_remote(ws, tab)) {
-        return crate::shell_integration::clean_text(remote.target.destination(), 256);
-    }
-    let pane = tab.and_then(|tab| ws.pane(tab.focused));
-    localized_entry_title(
-        pane.and_then(|p| p.title.as_deref()),
-        pane.and_then(|p| p.pty.as_ref()?.program_name()),
-        index,
-        language,
-    )
-}
-
-fn sidebar_remote<'a>(
-    ws: &'a Workspace,
-    tab: &crate::session::workspace::Tab,
-) -> Option<&'a crate::remote::RemotePane> {
-    std::iter::once(tab.focused)
-        .chain(tab.root.leaves())
-        .find_map(|id| ws.pane(id)?.remote.as_ref())
-}
-
-impl App {
-    /// Draw the active tab.
-    pub(super) fn redraw(&mut self) {
-        self.window.needs_redraw = false;
-        if self.window.is_occluded() {
-            return;
-        }
-        let frame_start = self.window.perf.as_ref().map(|_| Instant::now());
-        if self.modifiers.control_key() && !self.any_modal_open() {
-            self.refresh_pointer_hover();
-        }
-        // A notification counts as seen once its pane is on screen, focused, in a focused window.
-        if self.window_focused {
-            if let Some(pane) = self.focused_id().and_then(|id| self.ws.pane_mut(id)) {
-                pane.meta.attention = None;
-                pane.meta.mark_agent_input_seen();
-                self.notification_history.mark_seen(pane.id);
-            }
-        }
-        self.sync_port_watch();
-        self.sync_branch_watch();
-        let now = Instant::now();
-        let views = crate::render::OverlayViews {
-            review: self.review_view(),
-            agent_panel: self.agent_panel_view(),
-            composer: self.composer_view(),
-            block_ai: self.block_ai_view(),
-            ai_consent: self.ai_consent_view(),
-            context_menu: self.context_menu.as_ref().map(|h| h.menu.clone()),
-            toasts: self.toasts.visible(),
-            tooltip: self.sync_tooltip(now),
-        };
-        self.window.set_top_bar_status(
-            views.composer.is_some(),
-            self.agent_panel.state.active_cli.as_deref(),
-        );
-        self.window.set_overlays(views);
-        let (panes, dividers, images) = self.frame();
-        self.window.set_pane_images(images);
-        let visible = self.cursor_blink.visible();
-        let broadcast = self.active_tab_broadcast();
-        self.window.render(
-            &self.ws,
-            &panes,
-            &dividers,
-            visible,
-            broadcast,
-            &self.notification_history,
-            if self.pointer.capture.is_none() && self.pointer.drag.is_none() {
-                self.pointer.pos
-            } else {
-                (f64::NEG_INFINITY, f64::NEG_INFINITY)
-            },
-            frame_start,
-        );
-    }
-
-    /// Snapshot everything the renderer draws for the active tab.
-    fn frame(&self) -> (Vec<PaneFrame>, Vec<Rect>, Vec<twitty_render::ImageDraw>) {
-        let Some(r) = self.window.grid() else {
-            return (Vec::new(), Vec::new(), Vec::new());
-        };
-        let focused = self.focused_id();
-        let broadcast_status = self.active_tab_broadcast() && !self.window.pane_headers_enabled();
-        let metrics = self.window.metrics();
-        let mut images = Vec::new();
-        let panes = self
-            .ws
-            .active_layout(r)
-            .into_iter()
-            .filter_map(|(id, rect)| {
-                let pane = self.ws.pane(id)?;
-                let grid_rect = self.window.pane_layout(rect).grid;
-                if let Some(m) = metrics {
-                    for vis in pane.terminal.visible_images() {
-                        let x = grid_rect.x + vis.col as f32 * m.char_width;
-                        let y = grid_rect.y + vis.row as f32 * m.line_height;
-                        let w = vis
-                            .cols
-                            .map(|c| c as f32 * m.char_width)
-                            .unwrap_or(vis.image.width as f32);
-                        let h = vis
-                            .rows
-                            .map(|r| r as f32 * m.line_height)
-                            .unwrap_or(vis.image.height as f32);
-                        images.push(twitty_render::ImageDraw {
-                            id: vis.image.id,
-                            width: vis.image.width,
-                            height: vis.image.height,
-                            rgba: vis.image.rgba,
-                            rect: Rect::new(x, y, w, h),
-                            clip: grid_rect,
-                        });
-                    }
-                }
-                let (lines, cursor) = pane.terminal.snapshot();
-                let status = pane
-                    .ui
-                    .search_query
-                    .as_deref()
-                    .map(|q| self.search_bar_text(id, q))
-                    .or_else(|| pane.ui.hover_target.as_ref().map(|t| format!("→ {t}")))
-                    .or_else(|| {
-                        (broadcast_status && focused == Some(id))
-                            .then(|| crate::input::broadcast::broadcast_status_text().to_owned())
-                    });
-                Some(PaneFrame {
-                    id,
-                    rect: grid_rect,
-                    lines,
-                    cursor,
-                    focused: focused == Some(id),
-                    status,
-                    blocks: pane.blocks.decor(&pane.terminal),
-                })
-            })
-            .collect();
-        let dividers = self
-            .ws
-            .active_dividers(r)
-            .into_iter()
-            .map(|d| d.rect)
-            .collect();
-        (panes, dividers, images)
-    }
-
-    /// The window gained or lost keyboard focus.
-    pub(super) fn on_window_focus(&mut self, focused: bool) {
-        // The release of a drag that ends outside the window may never arrive.
-        if !focused {
-            let selecting: Vec<PaneId> = self
-                .ws
-                .panes()
-                .filter(|p| p.ui.selection.selecting)
-                .map(|p| p.id)
-                .collect();
-            for id in selecting {
-                self.finish_selection(id);
-            }
-            self.release_held_buttons();
-            self.pointer.cancel();
-            self.window.cancel_sidebar_drag();
-        }
-        self.cursor_blink.set_focused(Instant::now(), focused);
-        self.window.set_focused(focused);
-        self.window_focused = focused;
-        self.window.request_redraw();
-        if let Some(id) = self.focused_id() {
-            self.report_focus(id, focused);
-        }
-    }
-
-    pub(super) fn update_preedit(&mut self, preedit: Option<(String, Option<(usize, usize)>)>) {
-        self.preedit_active = preedit.is_some();
-        self.window.set_preedit(preedit);
-        self.window.request_redraw();
-    }
-
-    /// Zoom by `steps` points.
-    pub(super) fn zoom_by(&mut self, steps: i32) {
-        let size = self.config.font_size + steps as f32;
-        self.update_font_size(size);
-    }
-
-    pub(super) fn toggle_sidebar(&mut self) {
-        self.reset_pointer_gesture();
-        self.config.sidebar = self.window.sidebar.toggle().as_str().to_owned();
-        self.schedule_config_save();
-        self.apply_layout();
-    }
-
-    /// Hide every open side panel (Tabs Sidebar, Agent Panel, Code Review) at once, or restore
-    /// the previously open set when all of them are currently hidden.
-    pub(super) fn toggle_all_side_panels(&mut self) {
-        let sidebar = self.window.sidebar_visible();
-        let agent = self.agent_panel.state.is_open();
-        let review = self.review.is_open();
-        if sidebar || agent || review {
-            self.hidden_panels = Some((sidebar, agent, review));
-            if agent {
-                self.close_agent_panel();
-            }
-            if review {
-                self.close_review();
-            }
-            if sidebar {
-                self.set_sidebar_shown(false);
-            }
-        } else {
-            let (restore_sidebar, restore_agent, restore_review) =
-                self.hidden_panels.take().unwrap_or((true, false, false));
-            if restore_sidebar {
-                self.set_sidebar_shown(true);
-            }
-            if restore_agent {
-                self.toggle_agent_panel();
-            } else if restore_review {
-                self.toggle_review();
-            }
-        }
-    }
-
-    pub(super) fn set_sidebar_shown(&mut self, visible: bool) {
-        if self.window.sidebar_visible() != visible {
-            self.toggle_sidebar();
-        }
-    }
-
-    pub(super) fn update_font_size(&mut self, new_size: f32) {
-        let clamped = clamp_font_size(new_size);
-        self.config.font_size = clamped;
-        // Written once on exit instead of on every zoom step.
-        self.config_dirty = true;
-        self.window
-            .set_appearance(Appearance::from_config(&self.config));
-        self.apply_layout();
-    }
-
-    /// Change the background opacity by `steps` wheel notches.
-    pub(super) fn step_opacity_by(&mut self, steps: i32) {
-        let opacity = step_opacity(self.config.background_opacity, steps);
-        self.config.background_opacity = opacity;
-        self.config_dirty = true;
-        self.window
-            .set_appearance(Appearance::from_config(&self.config));
-        self.window.request_redraw();
-    }
-
-    /// The window title follows the focused pane.
-    pub(super) fn refresh_window_title(&self) {
-        let title = self
-            .ws
-            .focused_title()
-            .unwrap_or_else(|| WINDOW_TITLE.to_owned());
-        self.window.set_title(&title);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layout::sidebar_layout;
-    use crate::render::CellMetrics;
-    use crate::session::{pane::Pane, workspace::PaneFactory};
-    use crate::terminal::Terminal;
-    use std::cell::Cell;
-    use std::path::PathBuf;
-
-    struct TestGrid {
-        sidebar: Placement,
-        metrics: CellMetrics,
-        sizes: Cell<usize>,
-    }
-
-    impl GridGeometry for TestGrid {
-        fn content_rect(&self, tabs: usize) -> Rect {
-            let size = (800.0, 600.0);
-            sidebar_layout(
-                self.metrics.content_rect(0, size),
-                self.metrics.content_rect(tabs, size),
-                self.sidebar.position,
-                180.0,
-                1.0,
-            )
-            .0
-        }
-
-        fn gap(&self) -> f32 {
-            1.0
-        }
-
-        fn grid_size(&self, rect: Rect) -> (usize, usize) {
-            self.sizes.set(self.sizes.get() + 1);
-            self.metrics.grid_size(rect)
-        }
-    }
-
-    struct TestPanes;
-
-    impl PaneFactory for TestPanes {
-        fn spawn(
-            &mut self,
-            id: PaneId,
-            cols: usize,
-            rows: usize,
-            _: Option<PathBuf>,
-        ) -> Option<Pane> {
-            Some(Pane::new(
-                id,
-                Terminal::new(cols, rows, |_| {}),
-                None,
-                (cols, rows),
-            ))
-        }
-    }
-
-    #[test]
-    fn one_layout_pass_per_toggle_resizes_active_and_inactive_tabs() {
-        let mut grid = TestGrid {
-            sidebar: Placement::new(SidebarPosition::Left),
-            metrics: CellMetrics {
-                font_size: 14.0,
-                scale: 1.0,
-                char_width: 10.0,
-                line_height: 20.0,
-                padding_left: 0.0,
-                padding_top: 0.0,
-            },
-            sizes: Cell::new(0),
-        };
-        let mut ws = Workspace::new();
-        let one = ws.new_tab(&grid, &mut TestPanes).unwrap();
-        let two = ws.new_tab(&grid, &mut TestPanes).unwrap();
-        for (side, size, origin) in [
-            (SidebarPosition::Hidden, (80, 29), (0.0, 20.0)),
-            (SidebarPosition::Left, (62, 30), (180.0, 0.0)),
-        ] {
-            assert_eq!(grid.sidebar.toggle(), side);
-            grid.sizes.set(0);
-            ws.apply_layout(&grid);
-            assert_eq!(grid.sizes.get(), 2);
-            assert_eq!(ws.pane(one).unwrap().size, size);
-            assert_eq!(ws.pane(two).unwrap().size, size);
-            let rect = ws.pane_rect(&grid, two).unwrap();
-            assert_eq!((rect.x, rect.y), origin);
-        }
-    }
-
-    #[test]
-    fn closed_window_layout_returns_none_without_panicking() {
-        let win = Window::new(None);
-        let ws = Workspace::new();
-        assert!(win.layout(0).is_none());
-        assert!(win.layout(2).is_none());
-        assert_eq!(win.content_rect(1), Rect::new(0.0, 0.0, 0.0, 0.0));
-        assert!(win.review_rect(&ws).is_none());
-        assert!(!win.diff_visible(0));
-        assert!(!win.sidebar_shown(&ws));
-        assert!(!win.sidebar_contains(&ws, 0.0, 0.0));
-        assert_eq!(win.hit_test(&ws, 0.0, 0.0), Hit::Nothing);
     }
 }

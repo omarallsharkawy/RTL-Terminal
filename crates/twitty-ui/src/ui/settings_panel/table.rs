@@ -64,6 +64,8 @@ pub enum SettingId {
     Theme,
     FontFamily,
     FontSize,
+    WindowPadding,
+    LineHeightScale,
     UiFontFamily,
     UiLanguage,
     UiAccent,
@@ -72,6 +74,7 @@ pub enum SettingId {
     CursorBlink,
     SidebarPosition,
     SidebarWidth,
+    AgentPanelSide,
     TopBar,
     PaneHeaders,
     BlockCards,
@@ -92,12 +95,17 @@ pub enum SettingId {
     ControlSocket,
     CmuxCompat,
     AgentCommand,
+    ShellProgram,
     ComposerMode,
+    ComposerInputMode,
     ProjectRoots,
     ScrollbackLines,
     // AI
     ProjectMemory,
     BuiltInAi,
+    AiCommandApproval,
+    AiSudoPolicy,
+    AiScreenLines,
     AiTimeout,
     // About
     CopyConfigPath,
@@ -158,7 +166,7 @@ impl SettingId {
 /// names its config field here, so nothing else needs to list it.
 pub static SETTINGS: [SettingDescriptor; SETTING_COUNT] = TABLE;
 
-const SETTING_COUNT: usize = 37;
+const SETTING_COUNT: usize = 45;
 
 const TABLE: [SettingDescriptor; SETTING_COUNT] = [
     SettingDescriptor {
@@ -188,6 +196,32 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
             max: MAX_FONT_SIZE,
             step: 0.5,
             unit: SliderUnit::Points,
+        }),
+    },
+    SettingDescriptor {
+        id: SettingId::WindowPadding,
+        section: SettingsSection::Appearance,
+        config_key: Some("window_padding"),
+        label: en!("Terminal padding"),
+        note: Some(en!("Space around each terminal grid")),
+        kind: ControlKind::Slider(SliderSpec {
+            min: 0.0,
+            max: 32.0,
+            step: 2.0,
+            unit: SliderUnit::Pixels,
+        }),
+    },
+    SettingDescriptor {
+        id: SettingId::LineHeightScale,
+        section: SettingsSection::Appearance,
+        config_key: Some("line_height_scale"),
+        label: en!("Line spacing"),
+        note: Some(en!("Row height multiplier (keeps Arabic marks clear)")),
+        kind: ControlKind::Slider(SliderSpec {
+            min: 0.85,
+            max: 1.40,
+            step: 0.05,
+            unit: SliderUnit::Percent,
         }),
     },
     SettingDescriptor {
@@ -266,6 +300,14 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
             step: 10.0,
             unit: SliderUnit::Pixels,
         }),
+    },
+    SettingDescriptor {
+        id: SettingId::AgentPanelSide,
+        section: SettingsSection::Appearance,
+        config_key: Some("agent_panel_side"),
+        label: en!("Agent panel side"),
+        note: Some(en!("Dock edge for the built-in AI panel")),
+        kind: ControlKind::Segmented(AGENT_PANEL_SIDE_OPTIONS),
     },
     SettingDescriptor {
         id: SettingId::TopBar,
@@ -470,12 +512,30 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
         },
     },
     SettingDescriptor {
+        id: SettingId::ShellProgram,
+        section: SettingsSection::Behaviour,
+        config_key: Some("shell_program"),
+        label: en!("Default shell"),
+        note: Some(en!("Blank uses system $SHELL; applies to new panes")),
+        kind: ControlKind::TextField {
+            placeholder: "zsh, fish, /bin/bash",
+        },
+    },
+    SettingDescriptor {
         id: SettingId::ComposerMode,
         section: SettingsSection::Behaviour,
         config_key: Some("composer"),
         label: en!("Command composer"),
         note: Some(en!("The editor box under the terminal (Ctrl+Shift+Space)")),
         kind: ControlKind::Segmented(COMPOSER_MODE_OPTIONS),
+    },
+    SettingDescriptor {
+        id: SettingId::ComposerInputMode,
+        section: SettingsSection::Behaviour,
+        config_key: Some("composer_default_input_mode"),
+        label: en!("Composer Enter mode"),
+        note: Some(en!("Default Enter behavior in the Command composer")),
+        kind: ControlKind::Segmented(COMPOSER_INPUT_MODE_OPTIONS),
     },
     SettingDescriptor {
         id: SettingId::ProjectRoots,
@@ -520,6 +580,32 @@ const TABLE: [SettingDescriptor; SETTING_COUNT] = [
             get: |c| c.ai,
             slot: |c| &mut c.ai,
         }),
+    },
+    SettingDescriptor {
+        id: SettingId::AiCommandApproval,
+        section: SettingsSection::Ai,
+        config_key: Some("ai_command_approval"),
+        label: en!("Agent command approval"),
+        note: Some(en!("Ask every time, auto-run read-only, or always allow")),
+        kind: ControlKind::Segmented(AI_COMMAND_APPROVAL_OPTIONS),
+    },
+    SettingDescriptor {
+        id: SettingId::AiSudoPolicy,
+        section: SettingsSection::Ai,
+        config_key: Some("ai_sudo_policy"),
+        label: en!("Agent sudo commands"),
+        note: Some(en!(
+            "Deny, ask every time, or allow sudo on local/SSH panes"
+        )),
+        kind: ControlKind::Segmented(AI_SUDO_POLICY_OPTIONS),
+    },
+    SettingDescriptor {
+        id: SettingId::AiScreenLines,
+        section: SettingsSection::Ai,
+        config_key: Some("ai_include_screen_lines"),
+        label: en!("Live terminal context"),
+        note: Some(en!("Redacted lines from the active/SSH pane sent to AI")),
+        kind: ControlKind::Segmented(AI_SCREEN_LINES_OPTIONS),
     },
     SettingDescriptor {
         id: SettingId::AiTimeout,
@@ -699,6 +785,85 @@ pub const SIDEBAR_POSITION_OPTIONS: &[SegmentedOption] = &[
     SegmentedOption {
         value: "hidden",
         label: en!("Hidden"),
+    },
+];
+
+pub const AGENT_PANEL_SIDE_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "auto",
+        label: en!("Auto"),
+    },
+    SegmentedOption {
+        value: "left",
+        label: en!("Left"),
+    },
+    SegmentedOption {
+        value: "right",
+        label: en!("Right"),
+    },
+];
+
+pub const COMPOSER_INPUT_MODE_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "shell",
+        label: en!("Shell"),
+    },
+    SegmentedOption {
+        value: "ai",
+        label: en!("AI command"),
+    },
+    SegmentedOption {
+        value: "agent",
+        label: en!("Ask agent"),
+    },
+];
+
+pub const AI_COMMAND_APPROVAL_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "ask",
+        label: en!("Ask"),
+    },
+    SegmentedOption {
+        value: "readonly-auto",
+        label: en!("Read-only"),
+    },
+    SegmentedOption {
+        value: "always-allow",
+        label: en!("Always allow"),
+    },
+];
+
+pub const AI_SUDO_POLICY_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "deny",
+        label: en!("Deny"),
+    },
+    SegmentedOption {
+        value: "ask",
+        label: en!("Ask"),
+    },
+    SegmentedOption {
+        value: "allow",
+        label: en!("Allow"),
+    },
+];
+
+pub const AI_SCREEN_LINES_OPTIONS: &[SegmentedOption] = &[
+    SegmentedOption {
+        value: "0",
+        label: en!("Off"),
+    },
+    SegmentedOption {
+        value: "20",
+        label: "20",
+    },
+    SegmentedOption {
+        value: "40",
+        label: "40",
+    },
+    SegmentedOption {
+        value: "80",
+        label: "80",
     },
 ];
 

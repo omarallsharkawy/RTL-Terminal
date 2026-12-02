@@ -4,13 +4,34 @@
 use std::time::Instant;
 
 use super::App;
-use crate::ui::tooltip::{tip_text, TipTarget};
+use crate::ui::agent_panel::AgentPanelHit;
+use crate::ui::tooltip::{tip_text, AgentHeaderTip, TipTarget};
 
 impl App {
     fn tip_target(&self) -> Option<TipTarget> {
         if self.context_menu_open() || self.pointer.capture.is_some() || self.pointer.drag.is_some()
         {
             return None;
+        }
+        if self.agent_panel.state.is_open() {
+            match self.agent_panel.state.hover {
+                AgentPanelHit::Close => {
+                    return Some(TipTarget::AgentHeader(AgentHeaderTip::HidePanel));
+                }
+                AgentPanelHit::NewSession => {
+                    return Some(TipTarget::AgentHeader(AgentHeaderTip::NewSession));
+                }
+                AgentPanelHit::FlipSide => {
+                    return Some(TipTarget::AgentHeader(AgentHeaderTip::FlipSide));
+                }
+                AgentPanelHit::SwitchCli => {
+                    return Some(TipTarget::AgentHeader(AgentHeaderTip::SwitchModel));
+                }
+                AgentPanelHit::Stop => {
+                    return Some(TipTarget::AgentHeader(AgentHeaderTip::Stop));
+                }
+                _ => {}
+            }
         }
         if let Some(action) = self.window.chrome_hover() {
             return Some(TipTarget::Chrome(action));

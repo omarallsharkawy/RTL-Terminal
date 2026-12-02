@@ -87,6 +87,8 @@ pub(crate) struct Renderer {
     ui_accent: Option<Rgba>,
     ui_font: UiFont,
     metrics: CellMetrics,
+    window_padding: f32,
+    line_height_scale: f32,
     is_srgb: bool,
     /// Whether the window has keyboard focus.
     focused: bool,
@@ -170,6 +172,8 @@ impl Renderer {
                 padding_left: 0.0,
                 padding_top: 0.0,
             },
+            window_padding: 8.0,
+            line_height_scale: 1.0,
             is_srgb,
             focused: true,
             opacity: 1.0,
@@ -264,15 +268,23 @@ impl Renderer {
         PaletteLayout::new(self.metrics.scale, self.surface_size(), max).rows()
     }
 
-    /// Recompute cell metrics from the font size and scale factor.
+    /// Recompute cell metrics from the font size, spacing, and scale factor.
     fn update_metrics(&mut self) {
-        self.metrics = CellMetrics::measure(
+        self.metrics = CellMetrics::measure_with_spacing(
             &mut self.font_system,
             self.font_family,
             self.metrics.font_size,
             self.metrics.scale,
+            self.line_height_scale,
+            self.window_padding,
         );
         self.row_cache.clear();
+    }
+
+    pub(crate) fn set_spacing(&mut self, window_padding: f32, line_height_scale: f32) {
+        self.window_padding = window_padding;
+        self.line_height_scale = line_height_scale;
+        self.update_metrics();
     }
 
     /// Use `name` for the terminal grid. An uninstalled family falls back to monospace.

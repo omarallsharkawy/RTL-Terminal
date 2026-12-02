@@ -39,7 +39,7 @@ impl App {
         if self.route_modal_motion(x, y) {
             return;
         }
-        if self.dragging_sidebar_divider {
+        if self.panel_chrome.dragging_sidebar_divider {
             if let Some(width) = self.window.sidebar_width_from_drag(x) {
                 if self.window.set_sidebar_width(width) {
                     self.apply_layout();
@@ -178,7 +178,7 @@ impl App {
                     .sidebar_divider_rect(&self.ws)
                     .is_some_and(|r| r.contains(x, y))
             {
-                self.dragging_sidebar_divider = true;
+                self.panel_chrome.dragging_sidebar_divider = true;
                 self.window.set_cursor_icon(CursorIcon::ColResize);
                 return false;
             }
@@ -249,8 +249,8 @@ impl App {
                 PressTarget::None => None,
             }
         } else {
-            if button == MouseButton::Left && self.dragging_sidebar_divider {
-                self.dragging_sidebar_divider = false;
+            if button == MouseButton::Left && self.panel_chrome.dragging_sidebar_divider {
+                self.panel_chrome.dragging_sidebar_divider = false;
                 self.config.sidebar_width = self.window.sidebar_width();
                 self.schedule_config_save();
                 self.refresh_pointer_hover();

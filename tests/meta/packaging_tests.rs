@@ -116,11 +116,11 @@ fn desktop_file_is_valid_bilingual_and_matches_window_app_id() {
         );
     }
 
-    // Verify StartupWMClass matches the Linux app_id set in src/app/window.rs.
-    let window_rs = read_text("src/app/window.rs");
+    // Verify StartupWMClass matches the Linux app_id set in src/app/window/mod.rs.
+    let window_rs = read_text("src/app/window/mod.rs");
     assert!(
         window_rs.contains("WINDOW_APP_ID: &str = \"twitty\""),
-        "src/app/window.rs must set WINDOW_APP_ID to match StartupWMClass=twitty"
+        "src/app/window/mod.rs must set WINDOW_APP_ID to match StartupWMClass=twitty"
     );
 }
 

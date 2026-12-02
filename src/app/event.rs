@@ -75,6 +75,8 @@ pub enum AppEvent {
     },
     /// Off-thread `$PATH` probe of installed local coding-agent CLIs.
     AgentClisProbed(Vec<String>),
+    /// Live AI model catalog fetched off-thread for a CLI or HTTP provider.
+    AiModelsDiscovered(Box<twitty_ai::engine::ModelCatalogResult>),
     /// Off-thread `~/.ssh/config` host scan for the interactive SSH palette.
     SshHostsLoaded(Vec<crate::composer::generators::GeneratedItem>),
     /// Assembled context ready to start an agent session without blocking the UI thread.

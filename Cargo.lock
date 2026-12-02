@@ -3533,6 +3533,7 @@ name = "twitty-ai"
 version = "4.2.0"
 dependencies = [
  "log",
+ "regex",
  "rustix 1.1.6",
  "serde",
  "serde_json",

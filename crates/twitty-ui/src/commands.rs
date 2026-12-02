@@ -88,9 +88,12 @@ commands! {
     "agent.ask", en!("Ask an agent about this output"), Some("Ctrl+Shift+A") => InputAction::AskAgent;
     "agent.launch", en!("Launch coding agent…"), None => InputAction::LaunchAgent;
     "agent.panel", en!("Agent panel"), Some("Ctrl+Shift+.") => InputAction::ToggleAgentPanel;
+    "agent.history", en!("Agent session history…"), None => InputAction::AgentHistory;
     "review.toggle", en!("Review changes"), Some("Ctrl+Shift+R") => InputAction::ToggleReview;
     "ssh.connect", en!("Connect via SSH…"), Some("Ctrl+Shift+S") => InputAction::ConnectSsh;
     "ssh.reconnect", en!("Reconnect SSH"), None => InputAction::ReconnectSsh;
+    "terminal.hints", en!("Quick select URL or path…"), Some("Ctrl+Shift+X") => InputAction::QuickHints;
+    "terminal.pager", en!("Open scrollback in pager"), None => InputAction::OpenScrollbackPager;
     "edit.copy", en!("Copy"), Some("Ctrl+Shift+C") => InputAction::Copy;
     "edit.paste", en!("Paste"), Some("Ctrl+Shift+V") => InputAction::Paste;
     "search.open", en!("Find in scrollback"), Some("Ctrl+Shift+F") => InputAction::Search;

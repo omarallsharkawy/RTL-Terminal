@@ -49,6 +49,12 @@ pub enum PaletteMode {
     Ssh,
     /// Prompt interactively for `{{param}}` values of a parameterized workflow command.
     WorkflowParams,
+    /// Fuzzy-searchable live AI model picker for the currently selected provider/CLI.
+    ModelPicker,
+    /// Browse and restore persisted Agent sessions from disk journals.
+    AgentHistory,
+    /// Keyboard-driven quick select for URLs, file paths, host:port addresses, and commit SHAs.
+    Hints,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

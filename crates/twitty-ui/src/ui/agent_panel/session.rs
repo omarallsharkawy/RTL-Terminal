@@ -203,6 +203,8 @@ pub struct AgentSession {
     pub usage: Usage,
     pub running: bool,
     pub finish_reason: Option<FinishReason>,
+    /// True when loaded from a persisted `.jsonl` journal rather than started in the live engine.
+    pub restored_from_journal: bool,
 }
 
 impl Default for AgentSession {
@@ -214,6 +216,7 @@ impl Default for AgentSession {
             usage: Usage::default(),
             running: false,
             finish_reason: None,
+            restored_from_journal: false,
         }
     }
 }
@@ -227,6 +230,7 @@ impl AgentSession {
             usage: Usage::default(),
             running: true,
             finish_reason: None,
+            restored_from_journal: false,
         }
     }
 

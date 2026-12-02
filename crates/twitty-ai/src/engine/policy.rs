@@ -126,6 +126,14 @@ pub fn write_path(root: &Path, path: &Path) -> Approval {
     path_policy(root, path, true).map_or_else(Approval::Deny, |(_, approval)| approval)
 }
 
+/// Runtime options governing command approval and privileged (`sudo`) handling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PolicyOptions {
+    pub command_approval: super::config::CommandApprovalMode,
+    pub sudo_policy: super::config::SudoPolicy,
+    pub is_remote: bool,
+}
+
 /// Check a shell proposal using the root and cwd already canonicalised by the session.
 pub fn command(
     root: &Path,
@@ -134,6 +142,26 @@ pub fn command(
     prefixes: &[Vec<String>],
     after_untrusted_data: bool,
 ) -> Approval {
+    command_with_options(
+        root,
+        cwd,
+        input,
+        prefixes,
+        after_untrusted_data,
+        PolicyOptions::default(),
+    )
+}
+
+/// Check a shell proposal with explicit [`PolicyOptions`] (approval mode, sudo policy, SSH target).
+pub fn command_with_options(
+    root: &Path,
+    cwd: &Path,
+    input: &str,
+    prefixes: &[Vec<String>],
+    after_untrusted_data: bool,
+    opts: PolicyOptions,
+) -> Approval {
+    use super::config::{CommandApprovalMode, SudoPolicy};
     if input.is_empty()
         || input.chars().any(|c| {
             (c.is_control() && !matches!(c, '\n' | '\t'))
@@ -142,8 +170,21 @@ pub fn command(
     {
         return Approval::Deny(hard("invalid command text"));
     }
-    if let Some(reason) = inspect(root, cwd, input, 0) {
+    let uses_sudo = command_uses_privilege(input);
+    if uses_sudo && opts.sudo_policy == SudoPolicy::Deny {
+        if let Some(reason) = inspect_with_options(root, cwd, input, 0, opts) {
+            return Approval::Deny(reason);
+        }
+        return Approval::Deny(hard("sudo"));
+    }
+    if let Some(reason) = inspect_with_options(root, cwd, input, 0, opts) {
         return Approval::Deny(reason);
+    }
+    if uses_sudo && opts.sudo_policy == SudoPolicy::Ask {
+        return Approval::Prompt;
+    }
+    if opts.command_approval == CommandApprovalMode::AlwaysAllow {
+        return Approval::Allow;
     }
     let parsed = lex(input);
     let words: Vec<_> = parsed
@@ -154,6 +195,13 @@ pub fn command(
             _ => None,
         })
         .collect();
+    if opts.command_approval == CommandApprovalMode::ReadOnlyAuto
+        && parsed.simple
+        && !uses_sudo
+        && is_safe_readonly_command(&words)
+    {
+        return Approval::Allow;
+    }
     if parsed.simple
         && !after_untrusted_data
         && words.first().is_some_and(|word| eligible_direct(word))
@@ -165,6 +213,72 @@ pub fn command(
         Approval::Allow
     } else {
         Approval::Prompt
+    }
+}
+
+fn command_uses_privilege(input: &str) -> bool {
+    let parsed = lex(input);
+    let mut words = Vec::new();
+    for token in parsed.tokens.iter().chain([&Token::Break]) {
+        match token {
+            Token::Word(w) => words.push(w.as_str()),
+            Token::Pipe | Token::Break => {
+                if let Some(first) = unwrapped(&words).first() {
+                    if matches!(executable(first), "sudo" | "doas" | "pkexec" | "su") {
+                        return true;
+                    }
+                }
+                words.clear();
+            }
+            Token::Redirect(_) => {}
+        }
+    }
+    false
+}
+
+fn is_safe_readonly_command(words: &[&str]) -> bool {
+    let words = unwrapped(words);
+    let Some((first, args)) = words.split_first() else {
+        return false;
+    };
+    let prog = executable(first);
+    match prog {
+        "ls" | "ll" | "pwd" | "whoami" | "id" | "hostname" | "uname" | "uptime" | "date" | "df"
+        | "du" | "free" | "ps" | "ss" | "netstat" | "cat" | "head" | "tail" | "wc" | "stat"
+        | "file" | "which" | "lscpu" | "lsblk" | "lsusb" | "lspci" | "mount" | "findmnt"
+        | "journalctl" => true,
+        "ip" => args.first().is_some_and(|sub| {
+            matches!(
+                *sub,
+                "a" | "addr" | "address" | "r" | "route" | "link" | "neigh"
+            )
+        }),
+        "systemctl" => args.first().is_some_and(|sub| {
+            matches!(
+                *sub,
+                "status"
+                    | "is-active"
+                    | "is-enabled"
+                    | "is-failed"
+                    | "list-units"
+                    | "list-unit-files"
+                    | "list-timers"
+                    | "cat"
+            )
+        }),
+        "docker" | "podman" => args.first().is_some_and(|sub| {
+            matches!(
+                *sub,
+                "ps" | "images" | "logs" | "inspect" | "info" | "version" | "stats"
+            )
+        }),
+        "git" => git_subcommand(args).is_some_and(|sub| {
+            matches!(
+                sub,
+                "status" | "log" | "diff" | "branch" | "show" | "rev-parse"
+            )
+        }),
+        _ => false,
     }
 }
 
@@ -239,7 +353,13 @@ fn unwrapped<'a>(mut words: &'a [&'a str]) -> &'a [&'a str] {
     words
 }
 
-fn inspect(root: &Path, cwd: &Path, input: &str, shell_depth: usize) -> Option<DenyReason> {
+fn inspect_with_options(
+    root: &Path,
+    cwd: &Path,
+    input: &str,
+    shell_depth: usize,
+    opts: PolicyOptions,
+) -> Option<DenyReason> {
     let compact: String = input.chars().filter(|ch| !ch.is_whitespace()).collect();
     if compact.contains(":(){") {
         return Some(hard("fork bomb"));
@@ -263,7 +383,9 @@ fn inspect(root: &Path, cwd: &Path, input: &str, shell_depth: usize) -> Option<D
             }
             Token::Redirect(write) => redirect = Some(*write || redirect.unwrap_or(false)),
             Token::Pipe | Token::Break => {
-                if let Some(reason) = inspect_words(root, &cwd, &words, shell_depth, 0, fetched) {
+                if let Some(reason) =
+                    inspect_words(root, &cwd, &words, shell_depth, 0, fetched, opts)
+                {
                     return Some(reason);
                 }
                 fetched = *token == Token::Pipe
@@ -287,6 +409,29 @@ fn inspect(root: &Path, cwd: &Path, input: &str, shell_depth: usize) -> Option<D
     None
 }
 
+fn strip_sudo_prefix<'a>(words: &'a [&'a str]) -> &'a [&'a str] {
+    let Some((first, mut rest)) = words.split_first() else {
+        return words;
+    };
+    if !matches!(executable(first), "sudo" | "doas" | "pkexec") {
+        return words;
+    }
+    while let Some((arg, trailing)) = rest.split_first() {
+        match *arg {
+            "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-U" => {
+                rest = trailing.get(1..).unwrap_or_default();
+            }
+            "--" => {
+                rest = trailing;
+                break;
+            }
+            a if a.starts_with('-') => rest = trailing,
+            _ => break,
+        }
+    }
+    rest
+}
+
 fn inspect_words(
     root: &Path,
     cwd: &Path,
@@ -294,6 +439,7 @@ fn inspect_words(
     shell_depth: usize,
     wrapper_depth: usize,
     fetched: bool,
+    opts: PolicyOptions,
 ) -> Option<DenyReason> {
     const MAX_SHELL_DEPTH: usize = 3;
     const MAX_WRAPPER_DEPTH: usize = 4;
@@ -319,11 +465,21 @@ fn inspect_words(
                 if shell_depth >= MAX_SHELL_DEPTH {
                     return Some(hard("nested shell"));
                 }
-                return inspect(root, cwd, command, shell_depth + 1);
+                return inspect_with_options(root, cwd, command, shell_depth + 1, opts);
             }
         }
     }
     let words = unwrapped(words);
+    let words = if opts.sudo_policy != super::config::SudoPolicy::Deny {
+        let stripped = strip_sudo_prefix(words);
+        if stripped.is_empty() {
+            words
+        } else {
+            unwrapped(stripped)
+        }
+    } else {
+        words
+    };
     let (first, args) = words.split_first()?;
     let program = executable(first);
     let has = |flag| args.contains(&flag);
@@ -334,8 +490,13 @@ fn inspect_words(
             .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains(flag))
     };
     let git = git_subcommand(args);
+    let allow_remote_pkg = opts.is_remote && opts.sudo_policy != super::config::SudoPolicy::Deny;
     let rule = match program {
-        "sudo" | "doas" | "pkexec" | "su" => Some(program),
+        "sudo" | "doas" | "pkexec" | "su"
+            if opts.sudo_policy == super::config::SudoPolicy::Deny =>
+        {
+            Some(program)
+        }
         _ if fetched && interpreter(program) => Some("curl|sh"),
         "dd" if starts("of=/dev/") => Some("dd to device"),
         _ if program == "mkfs" || program.starts_with("mkfs.") => Some("mkfs"),
@@ -371,7 +532,9 @@ fn inspect_words(
                 _ => "git remote set-url",
             })
         }
-        "pacman" | "apt" | "apt-get" | "brew" | "dnf" | "yum" | "zypper" | "apk" => {
+        "pacman" | "apt" | "apt-get" | "brew" | "dnf" | "yum" | "zypper" | "apk"
+            if !allow_remote_pkg =>
+        {
             Some("package manager")
         }
         "cargo" if has("install") => Some("package install"),
@@ -451,7 +614,7 @@ fn inspect_words(
             pair[0].starts_with('-') && !pair[0].starts_with("--") && pair[0][1..].contains('c')
         }) {
             if shell_depth < MAX_SHELL_DEPTH {
-                return inspect(root, cwd, script[1], shell_depth + 1);
+                return inspect_with_options(root, cwd, script[1], shell_depth + 1, opts);
             }
             return Some(hard("nested shell"));
         }
@@ -469,7 +632,15 @@ fn inspect_words(
                 | "--max-procs" | "--max-chars" => tail.get(1..).unwrap_or_default(),
                 flag if flag.starts_with('-') => tail,
                 _ => {
-                    return inspect_words(root, cwd, rest, shell_depth, wrapper_depth + 1, fetched)
+                    return inspect_words(
+                        root,
+                        cwd,
+                        rest,
+                        shell_depth,
+                        wrapper_depth + 1,
+                        fetched,
+                        opts,
+                    )
                 }
             };
         }
@@ -480,6 +651,7 @@ fn inspect_words(
             shell_depth,
             wrapper_depth + 1,
             fetched,
+            opts,
         );
     }
     if program == "find" {
@@ -500,6 +672,7 @@ fn inspect_words(
                     shell_depth,
                     wrapper_depth + 1,
                     fetched,
+                    opts,
                 ) {
                     return Some(reason);
                 }

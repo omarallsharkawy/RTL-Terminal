@@ -915,6 +915,9 @@ fn settings_ai_section_keyring_config_allow_list_and_deny_list() {
         [
             SettingId::ProjectMemory,
             SettingId::BuiltInAi,
+            SettingId::AiCommandApproval,
+            SettingId::AiSudoPolicy,
+            SettingId::AiScreenLines,
             SettingId::AiTimeout
         ]
     );
@@ -970,6 +973,7 @@ fn settings_ai_section_keyring_config_allow_list_and_deny_list() {
     let style = UiStyle::new(&palette, None, 1.0);
     for lang in [UiLanguage::English, UiLanguage::Arabic] {
         state.language = lang;
+        state.scroll_y = 260.0;
         let layout = SettingsLayout::build(surface, 1.0, &state, &cfg);
         assert!(matches!(
             layout.hit(

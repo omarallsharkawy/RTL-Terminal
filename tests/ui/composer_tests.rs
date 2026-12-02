@@ -115,8 +115,8 @@ impl Drop for TempDir {
 #[test]
 fn config_composer_defaults_parses_and_sanitizes() {
     let def = TwittyConfig::default();
-    assert_eq!(def.composer, "on-demand");
-    assert_eq!(def.composer_mode(), ComposerMode::OnDemand);
+    assert_eq!(def.composer, "always");
+    assert_eq!(def.composer_mode(), ComposerMode::Always);
 
     let off: TwittyConfig = serde_json::from_str(r#"{"composer": "off"}"#).unwrap();
     assert_eq!(off.composer_mode(), ComposerMode::Off);
@@ -128,12 +128,12 @@ fn config_composer_defaults_parses_and_sanitizes() {
     let path = dir.0.join("config.json");
     std::fs::write(&path, r#"{"composer": "bogus"}"#).unwrap();
     let loaded = TwittyConfig::load_from(&path);
-    assert_eq!(loaded.composer, "on-demand");
-    assert_eq!(loaded.composer_mode(), ComposerMode::OnDemand);
+    assert_eq!(loaded.composer, "always");
+    assert_eq!(loaded.composer_mode(), ComposerMode::Always);
 
     std::fs::write(&path, r#"{"composer": 123}"#).unwrap();
     let loaded_non_str = TwittyConfig::load_from(&path);
-    assert_eq!(loaded_non_str.composer_mode(), ComposerMode::OnDemand);
+    assert_eq!(loaded_non_str.composer_mode(), ComposerMode::Always);
 }
 
 #[test]

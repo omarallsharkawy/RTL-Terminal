@@ -323,15 +323,20 @@ pub fn format_context_strip(bundle: &ContextBundle, language: UiLanguage) -> Str
     let mut memories = 0usize;
     let mut blocks = 0usize;
     let mut files = 0usize;
+    let mut terminal_live = false;
     for item in bundle.items.iter().filter(|i| i.included) {
         match item.kind {
             ContextKind::Rule => rules += 1,
             ContextKind::Memory => memories += 1,
             ContextKind::Block => blocks += 1,
             ContextKind::File => files += 1,
+            ContextKind::Terminal => terminal_live = true,
         }
     }
     let mut parts = Vec::new();
+    if terminal_live {
+        parts.push(language.t("Live terminal").to_owned());
+    }
     match language {
         UiLanguage::English => {
             if rules > 0 {
@@ -434,6 +439,7 @@ pub fn read_tool_name(tool: ReadTool) -> &'static str {
         ReadTool::ListDir => "list_dir",
         ReadTool::Search => "search",
         ReadTool::ReadBlock => "read_block",
+        ReadTool::ReadTerminal => "read_terminal",
     }
 }
 

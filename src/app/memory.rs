@@ -296,7 +296,7 @@ impl App {
 
         if config_changed {
             self.config.save();
-            self.config_dirty = false;
+            self.persistence.config_dirty = false;
         }
 
         if let Some(root) = project_root {

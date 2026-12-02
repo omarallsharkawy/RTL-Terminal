@@ -45,7 +45,7 @@ impl App {
     }
 
     pub(super) fn close_review(&mut self) {
-        self.dragging_review_divider = false;
+        self.panel_chrome.dragging_review_divider = false;
         self.review.close();
         self.window.set_review_open(false);
         self.apply_layout();
@@ -227,7 +227,7 @@ impl App {
             return false;
         }
         if button == MouseButton::Left && hit == PanelHit::Divider {
-            self.dragging_review_divider = true;
+            self.panel_chrome.dragging_review_divider = true;
             self.window.set_cursor_icon(CursorIcon::ColResize);
             return true;
         }
@@ -243,8 +243,8 @@ impl App {
 
     /// Handle pointer release for Review panel divider dragging.
     pub(super) fn review_mouse_release(&mut self, button: MouseButton) -> bool {
-        if self.dragging_review_divider && button == MouseButton::Left {
-            self.dragging_review_divider = false;
+        if self.panel_chrome.dragging_review_divider && button == MouseButton::Left {
+            self.panel_chrome.dragging_review_divider = false;
             self.schedule_config_save();
             return true;
         }
@@ -253,7 +253,7 @@ impl App {
 
     /// Handle pointer motion for Review panel divider dragging and hover cursor shapes.
     pub(super) fn review_mouse_move(&mut self, x: f64, y: f64) -> Option<CursorIcon> {
-        if self.dragging_review_divider {
+        if self.panel_chrome.dragging_review_divider {
             if let (Some(tab_content), Some(metrics)) = (
                 self.window.review_tab_content_rect(&self.ws),
                 self.window.metrics(),

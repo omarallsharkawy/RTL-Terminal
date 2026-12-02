@@ -74,6 +74,22 @@ use crate::terminal::Terminal;
 use crate::ui::clipboard::Clipboard;
 use window::Window;
 
+/// Debounced disk-write deadlines for `config.json` and crash-recovery `session.json`.
+#[derive(Default)]
+struct PersistenceTimers {
+    config_dirty: bool,
+    config_save_due: Option<Instant>,
+    session_checkpoint_due: Option<Instant>,
+}
+
+/// Interactive panel divider drag flags and snapshot state for `panels.toggle`.
+#[derive(Default)]
+struct PanelChromeState {
+    dragging_sidebar_divider: bool,
+    dragging_review_divider: bool,
+    hidden_panels: Option<(bool, bool, bool)>,
+}
+
 pub struct App {
     proxy: EventLoopProxy<AppEvent>,
     ws: Workspace,
@@ -83,11 +99,7 @@ pub struct App {
     pointer: PointerState,
     clipboard: Clipboard,
     config: TwittyConfig,
-    config_dirty: bool,
-    /// Debounced deadline for flushing `config.save()` after rapid settings adjustments (sliders).
-    config_save_due: Option<Instant>,
-    /// Debounced deadline for writing a crash-recovery `session.json` checkpoint.
-    session_checkpoint_due: Option<Instant>,
+    persistence: PersistenceTimers,
     /// Generation counter for off-thread Settings → AI keyring/CLI probes.
     settings_probe_gen: u64,
     /// Cached project + config workflows keyed by `cwd`, refreshed off the UI thread.
@@ -156,12 +168,7 @@ pub struct App {
     ssh_hosts: Vec<crate::composer::generators::GeneratedItem>,
     /// Most-recently-used SSH destinations in this session.
     recent_ssh: Vec<String>,
-    /// True while dragging the inner edge of the Tabs Sidebar to resize it.
-    dragging_sidebar_divider: bool,
-    /// True while dragging the left edge of the Git Review panel to resize it.
-    dragging_review_divider: bool,
-    /// Snapshot of `(sidebar, agent_panel, review)` saved when `panels.toggle` hides them all.
-    hidden_panels: Option<(bool, bool, bool)>,
+    panel_chrome: PanelChromeState,
 }
 
 impl App {
@@ -177,6 +184,7 @@ impl App {
         } else {
             None
         };
+        let default_composer_mode = config.composer_default_input_mode.clone();
         Self {
             proxy,
             ws: Workspace::new(),
@@ -186,9 +194,7 @@ impl App {
             pointer: PointerState::default(),
             clipboard: Clipboard::default(),
             config,
-            config_dirty: false,
-            config_save_due: None,
-            session_checkpoint_due: None,
+            persistence: PersistenceTimers::default(),
             settings_probe_gen: 0,
             workflows_cache: None,
             workflows_pending: false,
@@ -217,6 +223,7 @@ impl App {
             composer: {
                 let mut host = composer::ComposerHost::default();
                 host.state.keybindings = Some(std::sync::Arc::clone(&keybindings));
+                host.set_default_input_mode(&default_composer_mode);
                 host
             },
             context_menu: None,
@@ -231,9 +238,7 @@ impl App {
             broadcast: crate::input::broadcast::BroadcastState::new(),
             ssh_hosts: Vec::new(),
             recent_ssh: Vec::new(),
-            dragging_sidebar_divider: false,
-            dragging_review_divider: false,
-            hidden_panels: None,
+            panel_chrome: PanelChromeState::default(),
         }
     }
 
@@ -274,21 +279,22 @@ impl App {
 
     /// Schedule a debounced `config.save()` so rapid slider drags coalesce into one disk write.
     pub(super) fn schedule_config_save(&mut self) {
-        self.config_dirty = true;
-        self.config_save_due = Some(Instant::now() + std::time::Duration::from_millis(350));
+        self.persistence.config_dirty = true;
+        self.persistence.config_save_due =
+            Some(Instant::now() + std::time::Duration::from_millis(350));
     }
 
     /// Flush any pending `config.save()` immediately (e.g. on slider release, close, or exit).
     pub(super) fn flush_config_save(&mut self) {
-        self.config_save_due = None;
-        if self.config_dirty {
+        self.persistence.config_save_due = None;
+        if self.persistence.config_dirty {
             self.config.save();
-            self.config_dirty = false;
+            self.persistence.config_dirty = false;
         }
     }
 
     fn poll_config_save(&mut self, now: Instant) -> Option<Instant> {
-        let due = self.config_save_due?;
+        let due = self.persistence.config_save_due?;
         if now >= due {
             self.flush_config_save();
             None
@@ -300,15 +306,15 @@ impl App {
     /// Mark the workspace session layout dirty for debounced crash-recovery checkpointing.
     pub(super) fn mark_session_dirty(&mut self) {
         if self.config.restore_session {
-            self.session_checkpoint_due =
+            self.persistence.session_checkpoint_due =
                 Some(Instant::now() + std::time::Duration::from_millis(2500));
         }
     }
 
     fn poll_session_checkpoint(&mut self, now: Instant) -> Option<Instant> {
-        let due = self.session_checkpoint_due?;
+        let due = self.persistence.session_checkpoint_due?;
         if now >= due {
-            self.session_checkpoint_due = None;
+            self.persistence.session_checkpoint_due = None;
             if self.config.restore_session {
                 self.session
                     .checkpoint(&self.ws, self.window.sidebar_visible());
@@ -500,6 +506,7 @@ impl ApplicationHandler<AppEvent> for App {
                 detected_cli_agents,
             } => self.on_agent_engine_config_ready(generation, *config, detected_cli_agents),
             AppEvent::AgentClisProbed(clis) => self.on_agent_clis_probed(clis),
+            AppEvent::AiModelsDiscovered(result) => self.on_ai_models_discovered(*result),
             AppEvent::SshHostsLoaded(hosts) => self.on_ssh_hosts_loaded(hosts),
             AppEvent::AgentStartReady {
                 generation,

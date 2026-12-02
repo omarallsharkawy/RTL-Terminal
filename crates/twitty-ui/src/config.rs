@@ -12,6 +12,12 @@ pub const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 #[serde(default)]
 pub struct TwittyConfig {
     pub font_size: f32,
+    /// Logical terminal padding around each pane grid (`0.0..=32.0`, default `8.0`).
+    #[serde(default = "default_window_padding")]
+    pub window_padding: f32,
+    /// Line-height multiplier applied on top of Twitty's Arabic-safe row spacing (`0.85..=1.40`, default `1.0`).
+    #[serde(default = "default_line_height_scale")]
+    pub line_height_scale: f32,
     /// Window background opacity, 0.2 (very see-through) to 1.0 (solid).
     pub background_opacity: f32,
     /// "block", "beam"/"bar" or "underline": the cursor shape when the app does not ask for one.
@@ -92,6 +98,9 @@ pub struct TwittyConfig {
     pub record_history: bool,
     /// Restore the tabs and splits from the last window closed normally. Defaults to true.
     pub restore_session: bool,
+    /// Optional custom default shell executable (e.g. `zsh`, `fish`, `/bin/bash`). Unset uses `$SHELL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_program: Option<String>,
     /// Command run by "Ask an agent", e.g. "claude" or "codex". Unset: the first one installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_command: Option<String>,
@@ -109,6 +118,9 @@ pub struct TwittyConfig {
     /// Optional model override passed to the active CLI agent (`--model=...`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_cli_model: Option<String>,
+    /// Per-CLI remembered model overrides (keyed by lowercase CLI name like `"agy"`, `"opencode"`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ai_cli_models: std::collections::BTreeMap<String, String>,
     /// Optional model override for Anthropic Messages API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_anthropic_model: Option<String>,
@@ -133,6 +145,18 @@ pub struct TwittyConfig {
     /// Optional per-project exact argv-prefix allow-lists (off/empty by default).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub ai_project_allow_list: std::collections::BTreeMap<String, Vec<String>>,
+    /// Agent shell command approval mode: `"ask"` (default), `"readonly-auto"`, or `"always-allow"`.
+    #[serde(default = "default_ai_command_approval")]
+    pub ai_command_approval: String,
+    /// Privileged (`sudo`) command policy: `"deny"` (default), `"ask"`, or `"allow"`.
+    #[serde(default = "default_ai_sudo_policy")]
+    pub ai_sudo_policy: String,
+    /// Lines of live terminal screen attached to AI context (0 = off, default 40).
+    #[serde(default = "default_ai_include_screen_lines")]
+    pub ai_include_screen_lines: usize,
+    /// Default Composer Enter behavior: `"shell"` (default), `"ai"`, or `"agent"`.
+    #[serde(default = "default_composer_input_mode")]
+    pub composer_default_input_mode: String,
     /// Globs or paths excluded from project memory recording and AI context assembly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory_exclude: Vec<String>,
@@ -165,6 +189,8 @@ impl Default for TwittyConfig {
     fn default() -> Self {
         Self {
             font_size: 14.5,
+            window_padding: default_window_padding(),
+            line_height_scale: default_line_height_scale(),
             background_opacity: 0.78,
             cursor_style: "block".into(),
             theme: None,
@@ -190,16 +216,18 @@ impl Default for TwittyConfig {
             control_socket: true,
             cmux_compat: true,
             claude_hooks: true,
-            composer: crate::composer::ComposerMode::OnDemand.as_str().into(),
+            composer: crate::composer::ComposerMode::Always.as_str().into(),
             shell_integration: true,
             record_history: true,
             restore_session: true,
+            shell_program: None,
             agent_command: None,
             ai: true,
             ai_agent: None,
             ai_timeout_secs: 60,
             ai_default_provider: None,
             ai_cli_model: None,
+            ai_cli_models: std::collections::BTreeMap::new(),
             ai_anthropic_model: None,
             ai_openai_model: None,
             ai_openai_base_url: None,
@@ -208,6 +236,10 @@ impl Default for TwittyConfig {
             ai_ollama_url: default_ollama_url(),
             ai_monthly_cost_cap_usd: None,
             ai_project_allow_list: std::collections::BTreeMap::new(),
+            ai_command_approval: default_ai_command_approval(),
+            ai_sudo_policy: default_ai_sudo_policy(),
+            ai_include_screen_lines: default_ai_include_screen_lines(),
+            composer_default_input_mode: default_composer_input_mode(),
             memory_exclude: Vec::new(),
             project_roots: crate::projects::scan::default_project_roots(),
             commands: Vec::new(),
@@ -218,8 +250,32 @@ impl Default for TwittyConfig {
     }
 }
 
+fn default_window_padding() -> f32 {
+    8.0
+}
+
+fn default_line_height_scale() -> f32 {
+    1.0
+}
+
 fn default_agent_panel_side() -> String {
     "auto".into()
+}
+
+fn default_ai_command_approval() -> String {
+    "ask".into()
+}
+
+fn default_ai_sudo_policy() -> String {
+    "deny".into()
+}
+
+fn default_ai_include_screen_lines() -> usize {
+    40
+}
+
+fn default_composer_input_mode() -> String {
+    "shell".into()
 }
 
 /// Color overrides. Every field is optional; values are `#rgb` or `#rrggbb`.
@@ -259,8 +315,8 @@ fn deserialize_composer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String
     if let serde_json::Value::String(value) = value {
         return Ok(value);
     }
-    warn("twitty: invalid composer value, using on-demand".into());
-    Ok(crate::composer::ComposerMode::OnDemand.as_str().to_owned())
+    warn("twitty: invalid composer value, using always".into());
+    Ok(crate::composer::ComposerMode::Always.as_str().to_owned())
 }
 
 fn deserialize_ui_language<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -539,7 +595,7 @@ impl TwittyConfig {
             .is_err()
         {
             warn(format!(
-                "twitty: invalid composer {:?}, using on-demand",
+                "twitty: invalid composer {:?}, using always",
                 self.composer
             ));
             self.composer = defaults.composer;

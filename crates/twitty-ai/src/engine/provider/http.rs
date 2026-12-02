@@ -172,8 +172,8 @@ pub(super) fn complete(
     )
 }
 
-/// Zero-token HTTP reachability / credential check used by Settings → AI "Test connection".
-pub(super) fn test_connection(
+/// Fetch raw JSON from the configured HTTP/API provider's models endpoint (zero tokens).
+pub fn fetch_models_json(
     config: &crate::engine::EngineConfig,
     secrets: &dyn SecretStore,
 ) -> Result<String, String> {
@@ -221,7 +221,7 @@ pub(super) fn test_connection(
     let mut http_req = Request::get(uri)
         .header(header::ACCEPT, "application/json")
         .body(())
-        .map_err(|_| "Could not build test request.".to_owned())?;
+        .map_err(|_| "Could not build models request.".to_owned())?;
     if let Some(secret) = secret.as_ref() {
         let wire = api::wire_for(&info.kind).map_err(|e| e.message().to_owned())?;
         for (name, raw_value) in wire
@@ -245,21 +245,36 @@ pub(super) fn test_connection(
             return Err(format!("{} returned HTTP {code}.", info.display));
         }
         Err(_) => {
-            return Err(format!(
-                "Could not reach {} ({}).",
-                info.display, info.model
-            ));
+            return Err(format!("Could not reach {}.", info.display));
         }
     };
-    if resp.status().is_success() {
-        Ok(format!("Connected: {} ({})", info.display, info.model))
-    } else {
-        Err(format!(
+    if !resp.status().is_success() {
+        return Err(format!(
             "{} returned HTTP {}.",
             info.display,
             resp.status().as_u16()
-        ))
+        ));
     }
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let limit = crate::engine::catalog::MAX_CATALOG_BYTES as u64;
+    resp.into_body()
+        .into_reader()
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| format!("Failed reading models response from {}.", info.display))?;
+    String::from_utf8(buf)
+        .map_err(|_| format!("Invalid UTF-8 models response from {}.", info.display))
+}
+
+/// Zero-token HTTP reachability / credential check used by Settings → AI "Test connection".
+pub(super) fn test_connection(
+    config: &crate::engine::EngineConfig,
+    secrets: &dyn SecretStore,
+) -> Result<String, String> {
+    let info = config.provider_info();
+    fetch_models_json(config, secrets)?;
+    Ok(format!("Connected: {} ({})", info.display, info.model))
 }
 
 fn map_http_status(code: u16) -> ProviderError {

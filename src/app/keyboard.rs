@@ -276,6 +276,9 @@ impl App {
             InputAction::ReconnectSsh => self.reconnect_ssh_pane(id),
             InputAction::ConnectSsh => self.open_palette(PaletteMode::Ssh),
             InputAction::LaunchAgent => self.open_palette(PaletteMode::LaunchAgent),
+            InputAction::AgentHistory => self.open_palette(PaletteMode::AgentHistory),
+            InputAction::QuickHints => self.open_palette(PaletteMode::Hints),
+            InputAction::OpenScrollbackPager => self.open_scrollback_in_pager(id),
             InputAction::PrevBlock => self.navigate_blocks(id, BlockList::select_prev),
             InputAction::NextBlock => self.navigate_blocks(id, BlockList::select_next),
             InputAction::NextBookmarkedBlock => {

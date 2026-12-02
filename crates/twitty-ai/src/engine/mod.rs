@@ -1,5 +1,6 @@
 //! The Twitty agent engine and the channel contract shared by the app and project memory.
 
+pub mod catalog;
 mod config;
 mod files;
 mod journal;
@@ -21,8 +22,13 @@ use std::time::Duration;
 
 use twitty_store::SecretStore;
 
+pub use catalog::{
+    discover_models, provider_key_for, DiscoveredModel, DiscoverySource, ModelCatalogCache,
+    ModelCatalogResult,
+};
 pub use config::{
-    estimated_cost_micros, EngineConfig, ModelRates, ProviderModels, DEFAULT_OLLAMA_URL,
+    estimated_cost_micros, CommandApprovalMode, EngineConfig, ModelRates, ProviderModels,
+    SudoPolicy, DEFAULT_OLLAMA_URL,
 };
 pub use journal::{list_recent_journals, load_journal_records, JournalSummary};
 pub use model::AgentHandle;
@@ -181,6 +187,17 @@ fn handle(
                 slot.last_used = now;
                 slot.session
                     .command_finished(step, exit, duration_ms, &output, events);
+            }
+        }
+        AgentCommand::TerminalSnapshot {
+            session,
+            step,
+            label,
+            text,
+        } => {
+            if let Some(slot) = sessions.get_mut(&session) {
+                slot.last_used = now;
+                slot.session.terminal_snapshot(step, &label, &text, events);
             }
         }
         AgentCommand::Undo { session, step } => {

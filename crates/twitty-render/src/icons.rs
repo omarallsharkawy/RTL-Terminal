@@ -36,6 +36,8 @@ pub enum Icon {
     SidebarPanel,
     Settings,
     FlipSide,
+    PanelCollapseRight,
+    PanelCollapseLeft,
 }
 
 impl Icon {
@@ -43,11 +45,12 @@ impl Icon {
     pub fn for_command(name: &str) -> Option<Self> {
         match name {
             "composer.open" => Some(Self::Composer),
-            "agent.panel" | "agent.launch" => Some(Self::Agent),
+            "agent.panel" | "agent.launch" | "agent.history" => Some(Self::Agent),
             "project.open" => Some(Self::Project),
             "layout.save" | "layout.open" | "layout.delete" => Some(Self::Layout),
             "input.broadcast" => Some(Self::Broadcast),
-            "ssh.connect" => Some(Self::Terminal),
+            "ssh.connect" | "terminal.pager" => Some(Self::Terminal),
+            "terminal.hints" => Some(Self::Search),
             "block.toggle-bookmark" | "block.next-bookmark" => Some(Self::Bookmark),
             "settings.open" => Some(Self::Settings),
             "sidebar.toggle" | "panels.toggle" => Some(Self::SidebarPanel),
@@ -331,6 +334,18 @@ impl Icon {
                 line(out, &[[10.2, 3.3], [12.6, 5.5], [10.2, 7.7]]);
                 icon.stroke(out, [13.0, 10.5], [3.5, 10.5]);
                 line(out, &[[5.8, 8.3], [3.4, 10.5], [5.8, 12.7]]);
+            }
+            Self::PanelCollapseRight => {
+                // Arrow pointing into right rail (⇥): hide/tuck panel without cancelling.
+                icon.stroke(out, [2.8, 8.0], [10.2, 8.0]);
+                line(out, &[[7.4, 5.0], [10.4, 8.0], [7.4, 11.0]]);
+                icon.stroke(out, [13.0, 3.4], [13.0, 12.6]);
+            }
+            Self::PanelCollapseLeft => {
+                // Arrow pointing into left rail (⇤): hide/tuck panel without cancelling.
+                icon.stroke(out, [13.2, 8.0], [5.8, 8.0]);
+                line(out, &[[8.6, 5.0], [5.6, 8.0], [8.6, 11.0]]);
+                icon.stroke(out, [3.0, 3.4], [3.0, 12.6]);
             }
         }
     }

@@ -248,6 +248,48 @@ fn model_sections_labels_and_every_control_round_trips_through_save_and_load() {
     assert_eq!(res.changed, vec![SettingId::FontSize]);
     assert!((cfg.font_size - (before_size + 0.5)).abs() < 1e-4);
 
+    // 3b. WindowPadding -> ArrowRight -> +2 px
+    state.on_key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(state.focused_setting(), Some(SettingId::WindowPadding));
+    let res = state.on_key(
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(res.changed, vec![SettingId::WindowPadding]);
+    assert!((cfg.window_padding - 10.0).abs() < 1e-4);
+
+    // 3c. LineHeightScale -> ArrowRight -> +0.05
+    state.on_key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(state.focused_setting(), Some(SettingId::LineHeightScale));
+    let res = state.on_key(
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(res.changed, vec![SettingId::LineHeightScale]);
+    assert!((cfg.line_height_scale - 1.05).abs() < 1e-4);
+
     // 4. UiFontFamily -> pick "Inter" via search
     state.on_key(
         &Key::Named(NamedKey::ArrowDown),
@@ -426,6 +468,27 @@ fn model_sections_labels_and_every_control_round_trips_through_save_and_load() {
     assert_eq!(res.changed, vec![SettingId::SidebarWidth]);
     assert!((cfg.sidebar_width - (before_w + 10.0)).abs() < 1e-4);
 
+    // 10b. AgentPanelSide -> ArrowRight -> "left"
+    state.on_key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(state.focused_setting(), Some(SettingId::AgentPanelSide));
+    let res = state.on_key(
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(res.changed, vec![SettingId::AgentPanelSide]);
+    assert_eq!(cfg.agent_panel_side, "left");
+
     // 11..13. TopBar, PaneHeaders, BlockCards -> Space toggles each
     for expected in [
         SettingId::TopBar,
@@ -493,6 +556,19 @@ fn model_sections_labels_and_every_control_round_trips_through_save_and_load() {
     let res = state.on_text("codex --model o3", &mut cfg);
     assert_eq!(res.changed, vec![SettingId::AgentCommand]);
     assert_eq!(cfg.agent_command.as_deref(), Some("codex --model o3"));
+
+    state.on_key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        none,
+        &mut cfg,
+        SURFACE,
+        1.0,
+    );
+    assert_eq!(state.focused_setting(), Some(SettingId::ShellProgram));
+    let res = state.on_text("zsh", &mut cfg);
+    assert_eq!(res.changed, vec![SettingId::ShellProgram]);
+    assert_eq!(cfg.shell_program.as_deref(), Some("zsh"));
 
     // Theme colors (`colors` is left out of the JSON while nothing is overridden).
     assert!(twitty::ui::settings_panel::write_text(
@@ -1501,6 +1577,7 @@ fn every_config_key_except_structured_lists_has_a_settings_control() {
         "ai_agent",
         "ai_default_provider",
         "ai_cli_model",
+        "ai_cli_models",
         "ai_anthropic_model",
         "ai_openai_model",
         "ai_openai_base_url",
@@ -1537,10 +1614,10 @@ fn new_settings_reduce_motion_composer_mode_project_folders_ai_and_timeout() {
     assert!(cfg.reduce_motion);
 
     focus_setting(&mut state, &cfg, SettingId::ComposerMode);
-    assert_eq!(cfg.composer, "on-demand");
-    let res = key(&mut state, &mut cfg, NamedKey::ArrowRight);
-    assert_eq!(res.changed, vec![SettingId::ComposerMode]);
     assert_eq!(cfg.composer, "always");
+    let res = key(&mut state, &mut cfg, NamedKey::ArrowLeft);
+    assert_eq!(res.changed, vec![SettingId::ComposerMode]);
+    assert_eq!(cfg.composer, "on-demand");
 
     // Project folders: a trailing ", " survives while typing the next folder.
     focus_setting(&mut state, &cfg, SettingId::ProjectRoots);

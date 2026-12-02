@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+regex = "1"
 tracing.workspace = true
 twitty-core.workspace = true
 twitty-store.workspace = true

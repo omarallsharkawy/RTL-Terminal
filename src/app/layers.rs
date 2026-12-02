@@ -211,7 +211,7 @@ impl App {
                 .map(|icon| (icon, true, false)),
             Layer::Review => self
                 .review_mouse_move(x, y)
-                .map(|icon| (icon, self.dragging_review_divider, false)),
+                .map(|icon| (icon, self.panel_chrome.dragging_review_divider, false)),
             Layer::Tooltip
             | Layer::Toasts
             | Layer::ContextMenu

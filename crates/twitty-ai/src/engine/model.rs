@@ -50,6 +50,7 @@ pub enum ReadTool {
     ListDir,
     Search,
     ReadBlock,
+    ReadTerminal,
 }
 
 /// One file in a proposed patch.
@@ -163,6 +164,8 @@ pub enum ContextKind {
     Memory,
     Block,
     File,
+    /// Live attached terminal screen snapshot (local shell or remote SSH session).
+    Terminal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +231,13 @@ pub enum AgentCommand {
         /// Bounded output tail; the engine redacts it again before use.
         output: String,
     },
+    /// The app captured a redacted snapshot of the attached terminal pane for `ReadTerminal`.
+    TerminalSnapshot {
+        session: SessionId,
+        step: StepId,
+        label: String,
+        text: String,
+    },
     Undo {
         session: SessionId,
         step: StepId,
@@ -258,6 +268,20 @@ pub enum AgentEvent {
         step: StepId,
         command: String,
         cwd: PathBuf,
+    },
+    /// Capture redacted visible screen + recent scrollback from the attached pane, then answer
+    /// with `AgentCommand::TerminalSnapshot`.
+    ReadTerminal {
+        session: SessionId,
+        step: StepId,
+        lines: usize,
+    },
+    /// Send control/navigation keys (`ctrl+c`, `enter`, `q`, …) to the attached pane, then answer
+    /// with `CommandFinished`.
+    SendTerminalKeys {
+        session: SessionId,
+        step: StepId,
+        keys: String,
     },
     /// The user approved a FactSuggestion; the app stores it in project memory.
     RememberFact {

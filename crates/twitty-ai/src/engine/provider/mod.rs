@@ -19,7 +19,7 @@ use crate::ai::AiCancel;
 
 pub use api::{build_request, parse_stream};
 pub use cli::parse_cli;
-pub use http::secret_account;
+pub use http::{fetch_models_json, secret_account};
 
 type Interrupt = Box<dyn FnOnce() + Send>;
 

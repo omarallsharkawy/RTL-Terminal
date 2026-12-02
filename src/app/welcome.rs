@@ -198,7 +198,7 @@ impl App {
         }
         if outcome.save_config {
             self.config.save();
-            self.config_dirty = false;
+            self.persistence.config_dirty = false;
         }
         if outcome.mark_done {
             if let Err(err) = mark_done_default() {

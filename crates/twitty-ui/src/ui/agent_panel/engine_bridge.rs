@@ -143,6 +143,7 @@ fn placeholder_engine_loop(cmd_rx: mpsc::Receiver<AgentCommand>, evt_tx: mpsc::S
             }
             AgentCommand::Decide { .. }
             | AgentCommand::CommandFinished { .. }
+            | AgentCommand::TerminalSnapshot { .. }
             | AgentCommand::Undo { .. } => {}
         }
     }

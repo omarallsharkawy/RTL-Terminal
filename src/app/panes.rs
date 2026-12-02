@@ -17,8 +17,19 @@ pub(super) fn make_shell_factory<'a>(
     proxy: &'a EventLoopProxy<AppEvent>,
     config: &TwittyConfig,
     socket: Option<String>,
-    options: SpawnOptions,
+    mut options: SpawnOptions,
 ) -> ShellFactory<'a> {
+    if options.command.is_empty() {
+        if let Some(shell) = config
+            .shell_program
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            options.command = vec![shell.to_owned()];
+            options.shell = true;
+        }
+    }
     let mut shells = ShellFactory::new(proxy, config.cursor_blink)
         .with_scrollback_lines(config.scrollback_lines)
         .with_shell_integration(config.shell_integration)

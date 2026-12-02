@@ -112,7 +112,9 @@ impl AiSettingsState {
 
     /// Initialize drafts from `config`.
     pub fn sync_from_config(&mut self, config: &TwittyConfig) {
-        self.model_draft = active_model_override(config).unwrap_or_default().to_owned();
+        self.model_draft = active_model_override_for(config, &self.detected_cli_agents)
+            .unwrap_or_default()
+            .to_owned();
         self.openai_base_url_draft = config.ai_openai_base_url.clone().unwrap_or_default();
         self.cost_cap_draft = config
             .ai_monthly_cost_cap_usd
@@ -126,6 +128,22 @@ impl AiSettingsState {
             let t = self.model_draft.trim();
             (!t.is_empty()).then(|| t.to_owned())
         };
+        let provider = config.ai_default_provider.as_deref().unwrap_or("").trim();
+        if matches!(provider, "" | "cli") {
+            let cli = active_cli_key(config, &self.detected_cli_agents);
+            let prev =
+                active_model_override_for(config, &self.detected_cli_agents).map(str::to_owned);
+            if prev == next {
+                return false;
+            }
+            if let Some(m) = next.clone() {
+                config.ai_cli_models.insert(cli, m);
+            } else {
+                config.ai_cli_models.remove(&cli);
+            }
+            config.ai_cli_model = next;
+            return true;
+        }
         let slot = active_model_slot_mut(config);
         if *slot != next {
             *slot = next;
@@ -342,15 +360,60 @@ fn contains_shell_metachar(s: &str) -> bool {
         || s.contains('\r')
 }
 
-/// Return the configured model override for the currently selected default provider.
-pub fn active_model_override(config: &TwittyConfig) -> Option<&str> {
+/// Normalized lowercase name of the active CLI agent (e.g. `"agy"`, `"opencode"`, `"codex"`).
+pub fn active_cli_key(config: &TwittyConfig, detected_clis: &[String]) -> String {
+    config
+        .ai_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            config
+                .agent_command
+                .as_deref()
+                .and_then(|s| s.split_whitespace().next())
+                .and_then(|cmd| std::path::Path::new(cmd).file_name())
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| detected_clis.first().map(String::as_str))
+        .unwrap_or("codex")
+        .to_ascii_lowercase()
+}
+
+/// Return the configured model override for the currently selected default provider,
+/// respecting per-CLI model slots in `ai_cli_models`.
+pub fn active_model_override_for<'a>(
+    config: &'a TwittyConfig,
+    detected_clis: &[String],
+) -> Option<&'a str> {
     match config.ai_default_provider.as_deref().unwrap_or("") {
         "anthropic" => config.ai_anthropic_model.as_deref(),
         "openai" => config.ai_openai_model.as_deref(),
         "gemini" => config.ai_gemini_model.as_deref(),
         "ollama" => config.ai_ollama_model.as_deref(),
-        _ => config.ai_cli_model.as_deref(),
+        _ => {
+            let cli = active_cli_key(config, detected_clis);
+            config
+                .ai_cli_models
+                .get(&cli)
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    // Only fall back to legacy `ai_cli_model` when no per-CLI map exists yet.
+                    config
+                        .ai_cli_models
+                        .is_empty()
+                        .then_some(config.ai_cli_model.as_deref())
+                        .flatten()
+                })
+        }
     }
+}
+
+/// Return the configured model override for the currently selected default provider.
+pub fn active_model_override(config: &TwittyConfig) -> Option<&str> {
+    active_model_override_for(config, &[])
 }
 
 /// Return a mutable reference to the model override slot for the active provider.
@@ -485,12 +548,27 @@ pub fn engine_config(
         })
         .collect();
     let mut models = twitty_ai::engine::ProviderModels::default();
-    if let Some(m) = config
-        .ai_cli_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let cli_key = match &provider {
+        ProviderKind::Cli { program } => std::path::Path::new(program)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(program)
+            .to_ascii_lowercase(),
+        _ => active_cli_key(config, detected_clis),
+    };
+    let cli_model = config
+        .ai_cli_models
+        .get(&cli_key)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            config
+                .ai_cli_models
+                .is_empty()
+                .then_some(config.ai_cli_model.as_deref())
+                .flatten()
+        });
+    if let Some(m) = cli_model.map(str::trim).filter(|s| !s.is_empty()) {
         models.cli = m.to_owned();
     }
     if let Some(m) = config
@@ -525,6 +603,21 @@ pub fn engine_config(
     {
         models.ollama = m.to_owned();
     }
+    let command_approval = match config
+        .ai_command_approval
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "readonly-auto" | "readonly" => twitty_ai::engine::CommandApprovalMode::ReadOnlyAuto,
+        "always-allow" | "always" => twitty_ai::engine::CommandApprovalMode::AlwaysAllow,
+        _ => twitty_ai::engine::CommandApprovalMode::Ask,
+    };
+    let sudo_policy = match config.ai_sudo_policy.trim().to_ascii_lowercase().as_str() {
+        "ask" | "prompt" => twitty_ai::engine::SudoPolicy::Ask,
+        "allow" | "always-allow" | "always" => twitty_ai::engine::SudoPolicy::Allow,
+        _ => twitty_ai::engine::SudoPolicy::Deny,
+    };
     twitty_ai::engine::EngineConfig {
         provider,
         models,
@@ -540,6 +633,8 @@ pub fn engine_config(
             .ai_monthly_cost_cap_usd
             .map(|usd| (usd * 1_000_000.0).round() as u64),
         allow_lists,
+        command_approval,
+        sudo_policy,
         ..twitty_ai::engine::EngineConfig::default()
     }
 }
